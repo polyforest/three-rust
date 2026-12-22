@@ -33,6 +33,8 @@ pub enum Shading {
     Basic,
     /// `MeshLambertMaterial`: matt, and lit by lights alone, not by what is around.
     Lambert,
+    /// Matt, and lit by what is around too.
+    Matt,
     /// `MeshStandardMaterial`.
     #[default]
     Standard,

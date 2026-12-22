@@ -200,6 +200,44 @@ fn sunlight(lights: &LightUniforms, map: TextureRef) -> Node {
     })
 }
 
+/// Adds up the sun and every lamp that reaches the fragment, by the way to it and its colour there.
+fn each_light(lights: &LightUniforms, shadow: Option<TextureRef>, add: impl Fn(Node, Node)) {
+    let sun = match shadow {
+        Some(map) => lights.sun_color * sunlight(lights, map),
+        None => lights.sun_color,
+    };
+    add(lights.sun_direction, sun);
+    repeat(int(lights.count), |i| {
+        let entry = |k: i32| lights.pool.element(i * STRIDE as i32 + k);
+        let color = entry(1).to_var();
+        let reach = REACH.call(&[entry(0), color.w(), entry(2), entry(3).xy(), position_view()]).to_var();
+        when(reach.w().greater_than(0), || add(reach.xyz(), color.xyz() * reach.w()));
+    });
+}
+
+/// Vertical in world space, as three.js's hemisphere light is by default.
+fn ambient(lights: &LightUniforms) -> Node {
+    mix(lights.ground, lights.sky, normal_world().y() * 0.5 + 0.5)
+}
+
+/// Light leaving a surface that scatters it evenly.
+pub(crate) fn matt_surface(
+    lights: &LightUniforms,
+    shadow: Option<TextureRef>,
+    around: Option<(TextureRef, Node)>,
+    ao: Option<Node>,
+) -> Node {
+    func(|| {
+        let total = vec3(0).to_var();
+        each_light(lights, shadow, |way, color| total.add_assign(color * dot(normal_view(), way).saturate()));
+        let mut soft = ambient(lights);
+        if let Some((map, intensity)) = around {
+            soft = soft + look_up_diffuse(map, normal_world()) * intensity * std::f32::consts::PI;
+        }
+        (total + soft * ao.map_or(float(1), float)) * diffuse_color().rgb() / std::f32::consts::PI
+    })
+}
+
 /// Light leaving the surface that a material's properties describe. `shines` keeps its
 /// [`direct_specular`] apart too.
 pub(crate) fn lit_surface(
@@ -238,23 +276,11 @@ pub(crate) fn lit_surface(
                 direct_specular().add_assign(pair.element(1));
             }
         };
-        let sun = match shadow {
-            Some(map) => lights.sun_color * sunlight(lights, map),
-            None => lights.sun_color,
-        };
-        let pair = direct(lights.sun_direction, sun).to_var();
-        add(pair);
-        repeat(int(lights.count), |i| {
-            let entry = |k: i32| lights.pool.element(i * STRIDE as i32 + k);
-            let color = entry(1).to_var();
-            let reach = REACH.call(&[entry(0), color.w(), entry(2), entry(3).xy(), position_view()]).to_var();
-            when(reach.w().greater_than(0), || {
-                let pair = direct(reach.xyz(), color.xyz() * reach.w()).to_var();
-                add(pair);
-            });
+        each_light(lights, shadow, |way, color| {
+            let pair = direct(way, color).to_var();
+            add(pair);
         });
-        // Vertical in world space, as three.js's hemisphere light is by default.
-        let ambient = mix(lights.ground, lights.sky, normal_world().y() * 0.5 + 0.5);
+        let ambient = ambient(lights);
         let (irradiance, radiance) = match around {
             Some((map, intensity)) => {
                 let r = roughness();
