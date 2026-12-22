@@ -1,0 +1,321 @@
+use crate::{
+    Blending, Material, Side,
+    buffers::{UniformArena, format},
+    textures::{Textures, layout_of},
+};
+use std::sync::Arc;
+use three_core::{Geometry, Instances};
+use three_tsl::{BindingKind, Program, UniformBlock, UniformSource};
+use webgpu::*;
+
+/// Something the renderer works out for shaders.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Known {
+    ScreenSize,
+    CameraView,
+    CameraWorld,
+    CameraProjection,
+    CameraProjectionInverse,
+    CameraPosition,
+    CameraNear,
+    CameraFar,
+    Exposure,
+    ModelWorld,
+    ModelView,
+    ModelNormal,
+}
+
+pub(crate) enum Source {
+    Value(three_tsl::UniformRef),
+    Material(&'static str, usize),
+    Known(Known),
+}
+
+/// A block's slots, with names looked up once instead of for every draw.
+pub(crate) struct Block {
+    pub slots: Vec<(usize, Source)>,
+    pub size: u32,
+}
+
+impl Block {
+    fn new(block: &UniformBlock) -> Self {
+        let slots = block.slots.iter().map(|slot| {
+            let source = match slot.uniform.source() {
+                UniformSource::Value => Source::Value(slot.uniform),
+                UniformSource::Material(name) => Source::Material(name, slot.uniform.ty().size() as usize),
+                UniformSource::Builtin(name) => Source::Known(match name {
+                    "screenSize" => Known::ScreenSize,
+                    "cameraViewMatrix" => Known::CameraView,
+                    "cameraWorldMatrix" => Known::CameraWorld,
+                    "cameraProjectionMatrix" => Known::CameraProjection,
+                    "cameraProjectionMatrixInverse" => Known::CameraProjectionInverse,
+                    "cameraPosition" => Known::CameraPosition,
+                    "cameraNear" => Known::CameraNear,
+                    "cameraFar" => Known::CameraFar,
+                    "toneMappingExposure" => Known::Exposure,
+                    "modelWorldMatrix" => Known::ModelWorld,
+                    "modelViewMatrix" => Known::ModelView,
+                    "modelNormalMatrix" => Known::ModelNormal,
+                    other => panic!("the renderer doesn't know {other}"),
+                }),
+            };
+            (slot.offset as usize, source)
+        });
+        Self { slots: slots.collect(), size: block.size }
+    }
+}
+
+/// Where a vertex buffer comes from.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Stream {
+    Geometry(&'static str),
+    Instance(&'static str),
+    /// The geometry has no such attribute: zeros.
+    Missing,
+}
+
+pub(crate) struct Pipeline {
+    compiling: Option<Promise<Result<GpuRenderPipeline, GpuError>>>,
+    pub ready: Option<GpuRenderPipeline>,
+    pub failed: bool,
+    pub render: Block,
+    pub object: Block,
+    pub streams: Vec<Stream>,
+    program: Program,
+    layouts: [GpuBindGroupLayout; 3],
+    groups: Option<([GpuBindGroup; 3], (u64, u64))>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct PassKind {
+    pub color: Option<GpuTextureFormat>,
+    pub depth: GpuTextureFormat,
+    pub samples: u32,
+    /// Mirrored objects show their other side.
+    pub flipped: bool,
+}
+
+impl Pipeline {
+    pub fn new(
+        device: &GpuDevice,
+        program: Program,
+        material: &Material,
+        geometry: &Arc<Geometry>,
+        instances: Option<&Arc<Instances>>,
+        pass: PassKind,
+    ) -> Self {
+        let block = |size: u32, visibility| {
+            let entry = GpuBindGroupLayoutEntry {
+                binding: 0,
+                visibility,
+                ty: GpuBindingType::Buffer {
+                    ty: GpuBufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(size as u64),
+                },
+                count: None,
+            };
+            let entries = [entry];
+            device.create_bind_group_layout(&GpuBindGroupLayoutDescriptor {
+                label: None,
+                entries: if size > 0 { &entries } else { &[] },
+            })
+        };
+        let resources: Vec<_> = program
+            .bindings
+            .iter()
+            .map(|b| {
+                let mut visibility = GpuShaderStage::empty();
+                visibility.set(GpuShaderStage::VERTEX, b.vertex);
+                visibility.set(GpuShaderStage::FRAGMENT, b.fragment);
+                let ty = match b.kind {
+                    BindingKind::Texture(texture) => layout_of(texture.kind),
+                    BindingKind::Sampler { compares: true, .. } => {
+                        GpuBindingType::Sampler(GpuSamplerBindingType::Comparison)
+                    }
+                    BindingKind::Sampler { .. } => GpuBindingType::Sampler(GpuSamplerBindingType::Filtering),
+                    BindingKind::Storage { .. } => GpuBindingType::Buffer {
+                        ty: GpuBufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                };
+                GpuBindGroupLayoutEntry { binding: b.binding, visibility, ty, count: None }
+            })
+            .collect();
+        let layouts = [
+            block(program.render.size, GpuShaderStage::VERTEX_FRAGMENT),
+            block(program.object.size, GpuShaderStage::VERTEX_FRAGMENT),
+            device.create_bind_group_layout(&GpuBindGroupLayoutDescriptor { label: None, entries: &resources }),
+        ];
+
+        let mut streams = Vec::new();
+        let mut buffers = Vec::new();
+        for attribute in &program.attributes {
+            let copied = instances.and_then(|i| i.read(|_, all| all.get(attribute.name).map(format)));
+            let (stream, (format, stride), step) = match (copied, geometry.attribute(attribute.name)) {
+                (Some(format), _) => (Stream::Instance(attribute.name), format, GpuVertexStepMode::Instance),
+                (None, Some(own)) => (Stream::Geometry(attribute.name), format(own), GpuVertexStepMode::Vertex),
+                (None, None) => (Stream::Missing, (GpuVertexFormat::Float32x4, 0), GpuVertexStepMode::Vertex),
+            };
+            streams.push(stream);
+            buffers.push((
+                stride,
+                step,
+                [GpuVertexAttribute { format, offset: 0, shader_location: attribute.location }],
+            ));
+        }
+
+        let wgsl = program.wgsl.clone();
+        let has_fragment = program.has_fragment;
+        let depth_only = pass.color.is_none();
+        let front_face = if pass.flipped { GpuFrontFace::Cw } else { GpuFrontFace::Ccw };
+        let cull_mode = match material.side {
+            Side::Double => None,
+            // Shadows come from the faces a light can't see, as in three.js, which hides acne.
+            Side::Front if depth_only => Some(GpuCullMode::Front),
+            Side::Back if depth_only => Some(GpuCullMode::Back),
+            Side::Front => Some(GpuCullMode::Back),
+            Side::Back => Some(GpuCullMode::Front),
+        };
+        let blend =
+            (material.transparent || material.blending != Blending::Normal).then(|| blending(material.blending));
+        let depth_write = depth_only || material.depth_write;
+        let depth_compare =
+            if depth_only || material.depth_test { GpuCompareFunction::LessEqual } else { GpuCompareFunction::Always };
+        let own_layouts = layouts.clone();
+        let compiling = device.create_render_pipeline_async(move |device| {
+            let module = device.create_shader_module(None, wgsl);
+            let layout = device.create_pipeline_layout(&GpuPipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &own_layouts.each_ref().map(Some),
+                immediate_size: 0,
+            });
+            let vertex: Vec<_> = buffers
+                .iter()
+                .map(|(stride, step, attributes)| {
+                    Some(GpuVertexBufferLayout { array_stride: *stride, step_mode: *step, attributes })
+                })
+                .collect();
+            let targets: Vec<_> = pass
+                .color
+                .iter()
+                .map(|format| Some(GpuColorTargetState { format: *format, blend, write_mask: GpuColorWrite::ALL }))
+                .collect();
+            device.create_render_pipeline(&GpuRenderPipelineDescriptor {
+                label: None,
+                layout: Some(&layout),
+                vertex: GpuVertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &vertex,
+                },
+                primitive: GpuPrimitiveState { front_face, cull_mode, ..Default::default() },
+                depth_stencil: Some(GpuDepthStencilState {
+                    format: pass.depth,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(depth_compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: GpuMultisampleState { count: pass.samples, ..Default::default() },
+                fragment: has_fragment.then(|| GpuFragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        Self {
+            compiling: Some(compiling),
+            ready: None,
+            failed: false,
+            render: Block::new(&program.render),
+            object: Block::new(&program.object),
+            streams,
+            program,
+            layouts,
+            groups: None,
+        }
+    }
+
+    /// Takes the pipeline if it has compiled. False while it is still compiling.
+    pub fn poll(&mut self) -> bool {
+        if let Some(result) = self.compiling.as_ref().and_then(|p| p.try_take()) {
+            self.compiling = None;
+            match result {
+                Ok(pipeline) => self.ready = Some(pipeline),
+                Err(error) => {
+                    log::error!("a material's shader failed: {error}\n{}", self.program.wgsl);
+                    self.failed = true;
+                }
+            }
+        }
+        self.compiling.is_none()
+    }
+
+    /// Brings the bind groups up to date. False if a texture isn't there yet.
+    pub fn bind(&mut self, device: &GpuDevice, uniforms: &UniformArena, textures: &Textures) -> bool {
+        let now = (uniforms.generation, textures.generation);
+        if self.groups.as_ref().is_some_and(|(_, then)| *then == now) {
+            return true;
+        }
+        let mut entries = Vec::new();
+        for b in &self.program.bindings {
+            let resource = match b.kind {
+                BindingKind::Texture(texture) => {
+                    let Some(own) = textures.get(texture.id) else { return false };
+                    GpuBindingResource::TextureView(&own.view)
+                }
+                BindingKind::Sampler { texture, .. } => {
+                    let Some(own) = textures.get(texture) else { return false };
+                    GpuBindingResource::Sampler(&own.sampler)
+                }
+                BindingKind::Storage { .. } => return false,
+            };
+            entries.push(GpuBindGroupEntry { binding: b.binding, resource });
+        }
+        let block = |layout, size: u32| {
+            let entry = GpuBindGroupEntry {
+                binding: 0,
+                resource: GpuBindingResource::Buffer(GpuBufferBinding {
+                    buffer: &uniforms.buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(size as u64),
+                }),
+            };
+            let entries = [entry];
+            let entries = if size > 0 { &entries[..] } else { &[] };
+            device.create_bind_group(&GpuBindGroupDescriptor { label: None, layout, entries })
+        };
+        let groups = [
+            block(&self.layouts[0], self.render.size),
+            block(&self.layouts[1], self.object.size),
+            device.create_bind_group(&GpuBindGroupDescriptor {
+                label: None,
+                layout: &self.layouts[2],
+                entries: &entries,
+            }),
+        ];
+        self.groups = Some((groups, now));
+        true
+    }
+
+    pub fn groups(&self) -> &[GpuBindGroup; 3] {
+        &self.groups.as_ref().expect("bound before drawing").0
+    }
+}
+
+fn blending(kind: Blending) -> GpuBlendState {
+    use GpuBlendFactor::*;
+    let add = |src_factor, dst_factor| GpuBlendComponent { src_factor, dst_factor, operation: GpuBlendOperation::Add };
+    match kind {
+        Blending::Normal => GpuBlendState { color: add(SrcAlpha, OneMinusSrcAlpha), alpha: add(One, OneMinusSrcAlpha) },
+        Blending::Additive => GpuBlendState { color: add(SrcAlpha, One), alpha: add(One, One) },
+        Blending::Multiply => GpuBlendState { color: add(Dst, OneMinusSrcAlpha), alpha: add(Zero, One) },
+    }
+}

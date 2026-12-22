@@ -1,0 +1,51 @@
+use crate::Attribute;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+/// Attributes with one value for each copy of a mesh, which can change every frame.
+#[derive(Debug)]
+pub struct Instances {
+    id: u64,
+    state: RwLock<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    version: u64,
+    count: u32,
+    attributes: BTreeMap<&'static str, Attribute>,
+}
+
+impl Instances {
+    pub fn new(count: u32, attributes: impl IntoIterator<Item = (&'static str, Attribute)>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let state = State { version: 0, count, attributes: attributes.into_iter().collect() };
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), state: RwLock::new(state) }
+    }
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    /// How many copies to draw.
+    pub fn count(&self) -> u32 {
+        self.state.read().unwrap().count
+    }
+    pub fn set_count(&self, count: u32) {
+        self.state.write().unwrap().count = count;
+    }
+    /// Changes values. They upload again before the next draw.
+    pub fn update(&self, change: impl FnOnce(&mut BTreeMap<&'static str, Attribute>)) {
+        let mut state = self.state.write().unwrap();
+        state.version += 1;
+        change(&mut state.attributes);
+    }
+    /// The version of the values, and the values.
+    pub fn read<R>(&self, read: impl FnOnce(u64, &BTreeMap<&'static str, Attribute>) -> R) -> R {
+        let state = self.state.read().unwrap();
+        read(state.version, &state.attributes)
+    }
+}

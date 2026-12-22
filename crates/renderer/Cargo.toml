@@ -1,0 +1,19 @@
+[package]
+name = "three-renderer"
+description = "three.js's WebGPURenderer in Rust: materials, lighting, shadows and drawing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = "0.4"
+three-core = { path = "../core" }
+three-tsl = { path = "../tsl" }
+webgpu = { path = "../../../webgpu-rust" }
+
+[dev-dependencies]
+pollster = "1"
+png = "0.18"

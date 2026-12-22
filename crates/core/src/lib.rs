@@ -6,6 +6,7 @@
 mod camera;
 mod color;
 mod geometry;
+mod instances;
 mod scene;
 mod shapes;
 
@@ -13,4 +14,5 @@ pub use camera::{Frustum, Projection};
 pub use color::Color;
 pub use geometry::{Attribute, AttributeData, Bounds, Geometry};
 pub use glam::{EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+pub use instances::Instances;
 pub use scene::{Light, Object, ObjectId, Scene, Shadow};

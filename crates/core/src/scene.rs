@@ -1,4 +1,4 @@
-use crate::{Color, Geometry, Projection};
+use crate::{Color, Geometry, Instances, Projection};
 use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 
@@ -64,6 +64,8 @@ pub struct Object<M> {
     /// Lower ones draw first, whatever their depth.
     pub render_order: i32,
     pub mesh: Option<(Arc<Geometry>, M)>,
+    /// Copies of the mesh. Their material places them, and nothing culls them by their own bounds.
+    pub instances: Option<Arc<Instances>>,
     pub light: Option<Light>,
 }
 
@@ -79,6 +81,7 @@ impl<M> Default for Object<M> {
             receive_shadow: false,
             render_order: 0,
             mesh: None,
+            instances: None,
             light: None,
         }
     }
