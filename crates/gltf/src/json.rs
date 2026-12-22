@@ -3,7 +3,7 @@
 use crate::{Alpha, Gltf, Image, Map, Material, Node, Primitive, Skin, geometry, meshopt};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
-use three_core::{Attribute, AttributeData, Mat4, Quat, Vec3};
+use three_core::{Attribute, AttributeData, Clip, Keys, Mat4, Quat, Track, Vec3};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -18,6 +18,7 @@ struct Document {
     samplers: Vec<Sampler>,
     images: Vec<OwnImage>,
     skins: Vec<OwnSkin>,
+    animations: Vec<OwnAnimation>,
     extensions_required: Vec<String>,
 }
 
@@ -206,6 +207,34 @@ struct OwnSkin {
 }
 
 #[derive(Deserialize)]
+struct OwnAnimation {
+    #[serde(default)]
+    name: String,
+    channels: Vec<Channel>,
+    samplers: Vec<OwnSampler>,
+}
+
+#[derive(Deserialize)]
+struct Channel {
+    sampler: usize,
+    target: ChannelTarget,
+}
+
+#[derive(Deserialize)]
+struct ChannelTarget {
+    node: Option<usize>,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct OwnSampler {
+    input: usize,
+    output: usize,
+    #[serde(default)]
+    interpolation: String,
+}
+
+#[derive(Deserialize)]
 struct OwnNode {
     #[serde(default)]
     name: String,
@@ -283,6 +312,8 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
 
     let skins = document.skins.iter().map(|own| own.build(&document, &views)).collect::<Read<Vec<_>>>()?;
 
+    let clips = document.animations.iter().map(|own| own.build(&document, &views)).collect::<Read<Vec<_>>>()?;
+
     let count = document.nodes.len();
     let mut parents = vec![0; count];
     for child in document.nodes.iter().flat_map(|node| &node.children) {
@@ -321,7 +352,46 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
         Ok(Node { name: node.name, position, rotation, scale, children: node.children, primitives, skin: node.skin })
     });
     let nodes = nodes.collect::<Read<_>>()?;
-    Ok(Gltf { nodes, roots, materials, images, skins })
+    Ok(Gltf { nodes, roots, materials, images, skins, clips })
+}
+
+impl OwnAnimation {
+    fn build(&self, document: &Document, views: &[Cow<[u8]>]) -> Read<Clip> {
+        const MISSING: &str = "some of an animation is missing";
+        let find = |at: usize| document.accessors.get(at).ok_or(MISSING);
+        let mut tracks = Vec::new();
+        for channel in &self.channels {
+            let own = self.samplers.get(channel.sampler).ok_or(MISSING)?;
+            let Some(node) = channel.target.node else { continue };
+            if node >= document.nodes.len() {
+                return Err(MISSING);
+            }
+            let steps = match own.interpolation.as_str() {
+                "" | "LINEAR" => false,
+                "STEP" => true,
+                _ => return Err("it moves along splines, which are not supported"),
+            };
+            let (times, values) = (find(own.input)?, find(own.output)?);
+            let (keys, components) = (values.floats(document, views)?, values.components()?);
+            let points = || keys.as_chunks::<3>().0.iter().copied().map(Vec3::from).collect();
+            let keys = match (channel.target.path.as_str(), components) {
+                ("translation", 3) => Keys::Position(points()),
+                ("scale", 3) => Keys::Scale(points()),
+                ("rotation", 4) => Keys::Rotation(
+                    keys.as_chunks::<4>().0.iter().map(|own| Quat::from_array(*own).normalize()).collect(),
+                ),
+                // Morph targets are left out.
+                ("weights", _) => continue,
+                _ => return Err("it moves something in an unknown way"),
+            };
+            if times.components() != Ok(1) || times.count != values.count {
+                return Err(MISSING);
+            }
+            tracks.push(Track { node, times: times.floats(document, views)?, keys, steps });
+        }
+        let duration = tracks.iter().filter_map(|own| own.times.last()).copied().fold(0.0, f32::max);
+        Ok(Clip { name: self.name.clone(), duration, tracks })
+    }
 }
 
 impl OwnSkin {
@@ -356,9 +426,6 @@ impl View {
             return slice(self.buffer, self.byte_offset, self.byte_length).map(Cow::Borrowed);
         };
         let data = slice(packed.buffer, packed.byte_offset, packed.byte_length)?;
-        if packed.filter.as_deref().is_some_and(|filter| filter != "NONE") {
-            return Err("its vertices are filtered");
-        }
         let bytes = match (packed.mode.as_str(), packed.byte_stride) {
             ("ATTRIBUTES", stride) => meshopt::vertices(data, packed.count, stride),
             ("TRIANGLES", 2) => meshopt::triangles(data, packed.count)
@@ -368,7 +435,16 @@ impl View {
             }
             _ => return Err("it is packed in a way that is not supported"),
         };
-        bytes.map(Cow::Owned).ok_or("its packed data is damaged")
+        let mut bytes = bytes.ok_or("its packed data is damaged")?;
+        match (packed.filter.as_deref().unwrap_or("NONE"), packed.byte_stride) {
+            ("NONE", _) => {}
+            ("QUATERNION", 8) => meshopt::quaternions(&mut bytes),
+            ("OCTAHEDRAL", 8) => meshopt::directions(&mut bytes),
+            ("OCTAHEDRAL", 4) => meshopt::small_directions(&mut bytes),
+            ("EXPONENTIAL", _) => meshopt::exponents(&mut bytes),
+            _ => return Err("its numbers are filtered in a way that is not supported"),
+        }
+        Ok(Cow::Owned(bytes))
     }
 }
 

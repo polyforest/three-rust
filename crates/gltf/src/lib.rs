@@ -2,13 +2,13 @@
 //!
 //! Vertices come out as 32-bit floats, whatever they were packed in. Materials are described and
 //! pictures come as they were packed: making shaders and textures of them is left to the caller.
-//! There are no animations yet.
+//! Animations come out as clips that move the nodes. Cubic splines are not supported.
 
 mod json;
 mod meshopt;
 
 use std::{fmt, sync::Arc};
-use three_core::{Attribute, AttributeData, Bone, Geometry, Mat4, Quat, Skeleton, Vec3};
+use three_core::{Attribute, AttributeData, Bone, Clip, Geometry, Mat4, Quat, Skeleton, Vec3};
 
 #[derive(Clone, Debug)]
 pub struct Gltf {
@@ -18,6 +18,8 @@ pub struct Gltf {
     pub materials: Vec<Material>,
     pub images: Vec<Image>,
     pub skins: Vec<Skin>,
+    /// Their tracks move the nodes.
+    pub clips: Vec<Clip>,
 }
 
 /// The nodes that move a mesh.
@@ -206,6 +208,7 @@ fn geometry(attributes: Vec<(&'static str, Vec<f32>, u8)>, index: Option<Vec<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use three_core::Change;
 
     fn glb(text: &str, binary: &[u8]) -> Vec<u8> {
         let mut file = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
@@ -272,6 +275,32 @@ mod tests {
         let mut rows = Vec::new();
         skeleton.pose(Mat4::from_translation(Vec3::Z), &rest, &mut rows);
         assert_eq!(rows[3..], [[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
+    }
+
+    #[test]
+    fn animations_move_their_nodes() {
+        let text = |shape: &str| {
+            format!(
+                r#"{{
+                    "nodes": [{{}}, {{}}],
+                    "animations": [{{"name": "rise",
+                        "channels": [{{"sampler": 0, "target": {{"node": 1, "path": "translation"}}}}],
+                        "samplers": [{{"input": 0, "output": 1, "interpolation": "{shape}"}}]}}],
+                    "accessors": [
+                        {{"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR"}},
+                        {{"bufferView": 0, "byteOffset": 8, "componentType": 5126, "count": 2, "type": "VEC3"}}
+                    ],
+                    "bufferViews": [{{"byteLength": 32}}]
+                }}"#
+            )
+        };
+        let numbers: Vec<u8> =
+            [0.0_f32, 2.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let own = Gltf::read(&glb(&text("LINEAR"), &numbers)).unwrap();
+        let clip = &own.clips[0];
+        assert_eq!((clip.name.as_str(), clip.duration, clip.tracks[0].node), ("rise", 2.0, 1));
+        assert_eq!(clip.tracks[0].sample(0.5), Some(Change::Position(Vec3::Y)));
+        assert!(Gltf::read(&glb(&text("CUBICSPLINE"), &numbers)).is_err());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! Objects live in a [`Scene`] and are named by [`ObjectId`], a `Copy` handle that stops working
 //! once its object is removed. Maths is [`glam`]'s, with matrices by column as in three.js.
 
+mod animation;
 mod camera;
 mod color;
 mod geometry;
@@ -13,6 +14,7 @@ mod shapes;
 mod skeleton;
 mod solids;
 
+pub use animation::{Change, Clip, Keys, Track};
 pub use camera::{Frustum, Projection};
 pub use color::Color;
 pub use geometry::{Attribute, AttributeData, Bounds, Geometry};

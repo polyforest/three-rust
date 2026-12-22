@@ -37,3 +37,22 @@ const back = new Uint8Array(triangles.length)
 const packed = MeshoptEncoder.encodeGltfBuffer(triangles, triangles.length / 4, 4, "TRIANGLES")
 MeshoptDecoder.decodeGltfBuffer(back, triangles.length / 4, 4, packed, "TRIANGLES")
 write("triangles.bin", back)
+
+// What the filters leave behind: 400 values of eight bytes (or 800 of four), packed and then unpacked, of each kind.
+const some = (n) => Array.from({ length: n }, () => random(20001) / 10000 - 1)
+const unit = (own) => own.map((v) => v / Math.hypot(...own))
+const each = (n, make) => new Float32Array(Array.from({ length: n }, make).flat())
+const filtered = [
+  ["QUATERNION", 8, MeshoptEncoder.encodeFilterQuat(each(400, () => unit(some(4))), 400, 8, 14)],
+  ["OCTAHEDRAL", 8, MeshoptEncoder.encodeFilterOct(each(400, () => [...unit(some(3)), 0]), 400, 8, 14)],
+  ["EXPONENTIAL", 4, MeshoptEncoder.encodeFilterExp(each(800, () => some(1)), 800, 4, 15)],
+  ["OCTAHEDRAL", 4, MeshoptEncoder.encodeFilterOct(each(800, () => [...unit(some(3)), 0]), 800, 4, 8)],
+]
+const parts = filtered.flatMap(([filter, stride, data]) => {
+  const count = data.length / stride
+  const back = new Uint8Array(data.length)
+  const packed = MeshoptEncoder.encodeGltfBuffer(data, count, stride, "ATTRIBUTES", 0)
+  MeshoptDecoder.decodeGltfBuffer(back, count, stride, packed, "ATTRIBUTES", filter)
+  return [data, back]
+})
+write("filtered.bin", Buffer.concat(parts))
