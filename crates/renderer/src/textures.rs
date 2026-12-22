@@ -112,13 +112,20 @@ impl Texture {
         Self::new(device, label, size, format, &levels, options)
     }
 
-    /// `Data3DTexture`: one byte for each point of a volume, with every smaller level worked out from
-    /// them. Its sides are powers of two.
+    /// `Data3DTexture`: one, two or four bytes for each point of a volume, with every smaller level worked
+    /// out from them. Its sides are powers of two.
     ///
     /// # Panics
-    /// If there isn't a byte for each point.
+    /// If the points don't fill it.
     pub fn volume(device: &GpuDevice, label: &str, size: [u32; 3], points: &[u8], options: TextureOptions) -> Self {
-        assert_eq!(points.len(), size.iter().product::<u32>() as usize, "a byte a point");
+        let count = size.iter().product::<u32>() as usize;
+        let bytes = points.len() / count;
+        let format = match bytes {
+            1 => GpuTextureFormat::R8Unorm,
+            2 => GpuTextureFormat::Rg8Unorm,
+            _ => GpuTextureFormat::Rgba8Unorm,
+        };
+        assert!(matches!(bytes, 1 | 2 | 4) && points.len() == bytes * count, "as many bytes for each point");
         let extent = GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] };
         let texture = device.create_texture(&GpuTextureDescriptor {
             label: Some(label),
@@ -126,7 +133,7 @@ impl Texture {
             mip_level_count: size.iter().max().unwrap().ilog2() + 1,
             sample_count: 1,
             dimension: GpuTextureDimension::D3,
-            format: GpuTextureFormat::R8Unorm,
+            format,
             usage: GpuTextureUsage::TEXTURE_BINDING | GpuTextureUsage::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -141,8 +148,11 @@ impl Texture {
                 aspect: GpuTextureAspect::All,
             };
             let [width, height, depth] = now.map(|v| v as u32);
-            let layout =
-                GpuTexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) };
+            let layout = GpuTexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * bytes as u32),
+                rows_per_image: Some(height),
+            };
             device.queue.write_texture(
                 place,
                 &own,
@@ -150,18 +160,20 @@ impl Texture {
                 GpuExtent3d { width, height, depth_or_array_layers: depth },
             );
             let next = now.map(|v| (v / 2).max(1));
-            let mut smaller = Vec::with_capacity(next.iter().product());
+            let mut smaller = Vec::with_capacity(next.iter().product::<usize>() * bytes);
             for z in 0..next[2] {
                 for y in 0..next[1] {
                     for x in 0..next[0] {
-                        let sum: u32 = (0..8)
-                            .map(|k| {
-                                let [x, y, z] = [x * 2 + (k & 1), y * 2 + (k >> 1 & 1), z * 2 + (k >> 2)];
-                                let [x, y, z] = [x.min(now[0] - 1), y.min(now[1] - 1), z.min(now[2] - 1)];
-                                u32::from(own[(z * now[1] + y) * now[0] + x])
-                            })
-                            .sum();
-                        smaller.push(((sum + 4) / 8) as u8);
+                        for own_byte in 0..bytes {
+                            let sum: u32 = (0..8)
+                                .map(|k| {
+                                    let [x, y, z] = [x * 2 + (k & 1), y * 2 + (k >> 1 & 1), z * 2 + (k >> 2)];
+                                    let [x, y, z] = [x.min(now[0] - 1), y.min(now[1] - 1), z.min(now[2] - 1)];
+                                    u32::from(own[((z * now[1] + y) * now[0] + x) * bytes + own_byte])
+                                })
+                                .sum();
+                            smaller.push(((sum + 4) / 8) as u8);
+                        }
                     }
                 }
             }
