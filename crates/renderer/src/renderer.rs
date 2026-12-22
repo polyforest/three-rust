@@ -686,7 +686,7 @@ impl Renderer {
                 for (slot, stream) in pipeline.streams.iter().enumerate() {
                     let buffer = match stream {
                         Stream::Geometry(name) => geometry.buffers.get(name),
-                        Stream::Instance(name) => draw.instances.and_then(|(id, _)| self.buffers.instance(id, name)),
+                        Stream::Copies => draw.instances.and_then(|(id, _)| self.buffers.copies(id)),
                         Stream::Missing => None,
                     };
                     pass.set_vertex_buffer(slot as u32, buffer.unwrap_or(&self.zeros), 0);

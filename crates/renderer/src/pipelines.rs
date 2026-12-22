@@ -4,7 +4,7 @@ use crate::{
     buffers::{UniformArena, format},
     textures::{Textures, layout_of},
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use three_core::{Geometry, Instances};
 use three_tsl::{BindingKind, Program, UniformBlock, UniformSource};
 use webgpu::*;
@@ -70,7 +70,8 @@ impl Block {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stream {
     Geometry(&'static str),
-    Instance(&'static str),
+    /// Everything about the copies.
+    Copies,
     /// The geometry has no such attribute: zeros.
     Missing,
 }
@@ -152,21 +153,39 @@ impl Pipeline {
             device.create_bind_group_layout(&GpuBindGroupLayoutDescriptor { label: None, entries: &resources }),
         ];
 
-        let mut streams = Vec::new();
-        let mut buffers = Vec::new();
-        for attribute in &program.attributes {
-            let copied = instances.and_then(|i| i.read(|_, all| all.get(attribute.name).map(format)));
-            let (stream, (format, stride), step) = match (copied, geometry.attribute(attribute.name)) {
-                (Some(format), _) => (Stream::Instance(attribute.name), format, GpuVertexStepMode::Instance),
-                (None, Some(own)) => (Stream::Geometry(attribute.name), format(own), GpuVertexStepMode::Vertex),
-                (None, None) => (Stream::Missing, (GpuVertexFormat::Float32x4, 0), GpuVertexStepMode::Vertex),
-            };
-            streams.push(stream);
-            buffers.push((
-                stride,
-                step,
-                [GpuVertexAttribute { format, offset: 0, shader_location: attribute.location }],
-            ));
+        let (mut streams, mut buffers) = (Vec::new(), Vec::new());
+        let (mut copied, mut missing) = (Vec::new(), Vec::new());
+        let mut offsets = HashMap::new();
+        let mut copy = 0;
+        if let Some(instances) = instances {
+            instances.read(|_, all| {
+                for (name, own) in all {
+                    let (format, size) = format(own);
+                    offsets.insert(*name, (format, copy));
+                    copy += size;
+                }
+            });
+        }
+        for own in &program.attributes {
+            let at = |format, offset| GpuVertexAttribute { format, offset, shader_location: own.location };
+            match (offsets.get(own.name), geometry.attribute(own.name)) {
+                (Some((format, offset)), _) => copied.push(at(*format, *offset)),
+                (None, Some(data)) => {
+                    let (format, stride) = format(data);
+                    streams.push(Stream::Geometry(own.name));
+                    buffers.push((stride, GpuVertexStepMode::Vertex, vec![at(format, 0)]));
+                }
+                (None, None) => missing.push(at(GpuVertexFormat::Float32x4, 0)),
+            }
+        }
+        for (stream, stride, step, own) in [
+            (Stream::Copies, copy, GpuVertexStepMode::Instance, copied),
+            (Stream::Missing, 0, GpuVertexStepMode::Vertex, missing),
+        ] {
+            if !own.is_empty() {
+                streams.push(stream);
+                buffers.push((stride, step, own));
+            }
         }
 
         let wgsl = program.wgsl.clone();

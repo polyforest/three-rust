@@ -1,7 +1,7 @@
 //! Vertex and index buffers, and the one buffer that holds every uniform of a frame.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Weak},
 };
 use three_core::{Attribute, AttributeData, Geometry, Instances};
@@ -17,7 +17,7 @@ pub(crate) struct Uploaded {
 struct InstanceBuffers {
     owner: Weak<Instances>,
     version: u64,
-    buffers: HashMap<&'static str, GpuBuffer>,
+    buffer: Option<GpuBuffer>,
 }
 
 #[derive(Default)]
@@ -60,6 +60,23 @@ pub(crate) fn format(attribute: &Attribute) -> (GpuVertexFormat, u64) {
         (AttributeData::Snorm16(_), 2) => (F::Snorm16x2, 4),
         (AttributeData::Snorm16(_), _) => (F::Snorm16x4, 8),
     }
+}
+
+/// Everything about each copy, one copy after another. WebGPU only promises eight vertex buffers, which a model
+/// and its copies would exceed with a buffer for each attribute.
+fn interleaved(attributes: &BTreeMap<&'static str, Attribute>) -> Vec<u8> {
+    let stride: u64 = attributes.values().map(|own| format(own).1).sum();
+    let count = attributes.values().map(Attribute::count).min().unwrap_or(0);
+    let mut data = vec![0; stride as usize * count];
+    let mut offset = 0;
+    for own in attributes.values() {
+        let size = format(own).1 as usize;
+        for (copy, value) in data.chunks_exact_mut(stride as usize).zip(bytes(own).chunks_exact(size)) {
+            copy[offset..offset + size].copy_from_slice(value);
+        }
+        offset += size;
+    }
+    data
 }
 
 fn create(device: &GpuDevice, label: &str, data: &[u8], usage: GpuBufferUsage) -> GpuBuffer {
@@ -120,21 +137,17 @@ impl Buffers {
         let own = self.instances.entry(instances.id()).or_insert_with(|| InstanceBuffers {
             owner: Arc::downgrade(instances),
             version: u64::MAX,
-            buffers: HashMap::new(),
+            buffer: None,
         });
         instances.read(|version, attributes| {
             if version == own.version {
                 return;
             }
             own.version = version;
-            for (name, attribute) in attributes {
-                let data = bytes(attribute);
-                match own.buffers.get(name) {
-                    Some(buffer) if buffer.size() >= data.len() as u64 => write(device, buffer, &data),
-                    _ => {
-                        own.buffers.insert(name, create(device, name, &data, GpuBufferUsage::VERTEX));
-                    }
-                }
+            let data = interleaved(attributes);
+            match &own.buffer {
+                Some(buffer) if buffer.size() >= data.len() as u64 => write(device, buffer, &data),
+                _ => own.buffer = Some(create(device, "copies", &data, GpuBufferUsage::VERTEX)),
             }
         });
     }
@@ -142,8 +155,8 @@ impl Buffers {
     pub fn geometry(&self, id: u64) -> &Uploaded {
         &self.geometries[&id].1
     }
-    pub fn instance(&self, id: u64, name: &str) -> Option<&GpuBuffer> {
-        self.instances.get(&id)?.buffers.get(name)
+    pub fn copies(&self, id: u64) -> Option<&GpuBuffer> {
+        self.instances.get(&id)?.buffer.as_ref()
     }
 
     /// Frees what nothing in the program holds any more.
