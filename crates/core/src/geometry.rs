@@ -1,0 +1,130 @@
+use glam::Vec3;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttributeData {
+    F32(Vec<f32>),
+    /// Read by shaders as 0 to 1.
+    Unorm8(Vec<u8>),
+    /// Read by shaders as −1 to 1.
+    Snorm8(Vec<i8>),
+    Unorm16(Vec<u16>),
+    Snorm16(Vec<i16>),
+}
+
+impl AttributeData {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::F32(v) => v.len(),
+            Self::Unorm8(v) => v.len(),
+            Self::Snorm8(v) => v.len(),
+            Self::Unorm16(v) => v.len(),
+            Self::Snorm16(v) => v.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Numbers for each vertex, shared between geometries by cloning the `Arc` it is kept in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attribute {
+    pub data: AttributeData,
+    /// Components a vertex.
+    pub size: u8,
+}
+
+impl Attribute {
+    /// # Panics
+    /// If the data doesn't divide into vertices, or WebGPU has no such format.
+    pub fn new(data: AttributeData, size: u8) -> Self {
+        assert!(data.len().is_multiple_of(size as usize), "{} values in vertices of {size}", data.len());
+        let narrow = !matches!(data, AttributeData::F32(_));
+        assert!(!narrow || size == 2 || size == 4, "WebGPU has no packed format of {size} components");
+        Self { data, size }
+    }
+    pub fn count(&self) -> usize {
+        self.data.len() / self.size as usize
+    }
+}
+
+/// A box, and a sphere round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+    pub center: Vec3,
+    pub radius: f32,
+}
+
+/// The shape of a mesh. It doesn't change once made: build another and swap it.
+#[derive(Clone, Debug)]
+pub struct Geometry {
+    id: u64,
+    attributes: BTreeMap<&'static str, Arc<Attribute>>,
+    index: Option<Arc<Vec<u32>>>,
+    bounds: Option<Bounds>,
+}
+
+impl Geometry {
+    /// Triangles of `position`, and their normals and texture coordinates if they have any.
+    pub fn new(position: Vec<f32>, normal: Vec<f32>, uv: Vec<f32>, index: Option<Vec<u32>>) -> Self {
+        let mut geometry =
+            Self::with_attributes([("position", Attribute::new(AttributeData::F32(position), 3))], index);
+        for (name, data, size) in [("normal", normal, 3), ("uv", uv, 2)] {
+            if !data.is_empty() {
+                geometry.attributes.insert(name, Arc::new(Attribute::new(AttributeData::F32(data), size)));
+            }
+        }
+        geometry
+    }
+
+    pub fn with_attributes(
+        attributes: impl IntoIterator<Item = (&'static str, Attribute)>,
+        index: Option<Vec<u32>>,
+    ) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let attributes: BTreeMap<_, _> = attributes.into_iter().map(|(n, a)| (n, Arc::new(a))).collect();
+        let bounds = attributes.get("position").and_then(|p| Bounds::around(p));
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), attributes, index: index.map(Arc::new), bounds }
+    }
+
+    /// Never reused, for renderers to key their buffers by.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+    pub fn attribute(&self, name: &str) -> Option<&Arc<Attribute>> {
+        self.attributes.get(name)
+    }
+    pub fn attributes(&self) -> impl Iterator<Item = (&'static str, &Arc<Attribute>)> {
+        self.attributes.iter().map(|(name, a)| (*name, a))
+    }
+    pub fn index(&self) -> Option<&Arc<Vec<u32>>> {
+        self.index.as_ref()
+    }
+    pub fn bounds(&self) -> Option<&Bounds> {
+        self.bounds.as_ref()
+    }
+    pub fn vertex_count(&self) -> usize {
+        self.attributes.get("position").map_or(0, |p| p.count())
+    }
+}
+
+impl Bounds {
+    fn around(position: &Attribute) -> Option<Self> {
+        let AttributeData::F32(values) = &position.data else { return None };
+        let points = || values.chunks_exact(position.size as usize).map(|p| Vec3::new(p[0], p[1], p[2]));
+        let first = points().next()?;
+        let (min, max) = points().fold((first, first), |(min, max), p| (min.min(p), max.max(p)));
+        let center = (min + max) * 0.5;
+        let radius = points().map(|p| p.distance_squared(center)).fold(0.0, f32::max).sqrt();
+        Some(Self { min, max, center, radius })
+    }
+}
