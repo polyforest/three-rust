@@ -135,6 +135,15 @@ impl Geometry {
 
     /// `CylinderGeometry`, closed at both ends, along y.
     pub fn cylinder(top: f32, bottom: f32, height: f32, radial: u32, segments: u32) -> Self {
+        Self::barrel(top, bottom, height, radial, segments, true)
+    }
+
+    /// `CylinderGeometry`, open at both ends, along y.
+    pub fn open_cylinder(top: f32, bottom: f32, height: f32, radial: u32, segments: u32) -> Self {
+        Self::barrel(top, bottom, height, radial, segments, false)
+    }
+
+    fn barrel(top: f32, bottom: f32, height: f32, radial: u32, segments: u32, closed: bool) -> Self {
         let mut mesh = Mesh::default();
         let (top, bottom, height) = (top as f64, bottom as f64, height as f64);
         let slope = (bottom - top) / height;
@@ -161,7 +170,7 @@ impl Geometry {
             }
         }
         for (r, sign) in [(top, 1.0), (bottom, -1.0)] {
-            if r <= 0.0 {
+            if r <= 0.0 || !closed {
                 continue;
             }
             let center = mesh.count();

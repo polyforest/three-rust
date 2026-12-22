@@ -2,13 +2,39 @@
 import { writeFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 const T = await import(pathToFileURL(process.argv[2]).href)
+const jsm = new URL("../examples/jsm/", pathToFileURL(process.argv[2]))
+const { RoundedBoxGeometry } = await import(new URL("geometries/RoundedBoxGeometry.js", jsm).href)
 const shape = (g) => ({
   position: [...g.attributes.position.array],
   normal: [...g.attributes.normal.array],
   uv: [...g.attributes.uv.array],
-  index: [...g.index.array],
+  index: g.index ? [...g.index.array] : null,
 })
+const plate = new T.Shape()
+plate.moveTo(-3, -2)
+plate.lineTo(2, -2).lineTo(3, -1).lineTo(3, 2)
+plate.quadraticCurveTo(0, 3, -3, 2)
+plate.closePath()
+const hole = new T.Shape()
+hole.moveTo(-1, -1)
+hole.lineTo(1, -1).lineTo(1, 1).lineTo(-1, 1).closePath()
+plate.holes.push(hole)
+const bend = new T.CatmullRomCurve3(
+  [[-8, 8, 3], [-6, 3.6, 2], [-4.6, 4.2, 1.7], [-4, 9, 1]].map((p) => new T.Vector3(...p)),
+)
+const profile = [[0, -0.2], [0.9, -0.2], [1, 0.1], [0.5, 0.1], [0, 0]]
 const geometries = {
+  openCylinder: shape(new T.CylinderGeometry(0.15, 1.9, 6.9, 8, 1, true)),
+  roundedBox: shape(new RoundedBoxGeometry(1, 2, 3, 2, 0.2)),
+  extrusion: shape(
+    new T.ExtrudeGeometry(plate, {
+      depth: 2, bevelSize: 0.1, bevelThickness: 0.3, bevelSegments: 2, curveSegments: 4,
+    }),
+  ),
+  tube: shape(new T.TubeGeometry(bend, 12, 0.05, 6, false)),
+  lathe: shape(new T.LatheGeometry(profile.map(([x, y]) => new T.Vector2(x, y)), 7).rotateX(1)),
+  ring: shape(new T.RingGeometry(0.7, 0.9, 5, 1, -0.9, 1.9)),
+  circle: shape(new T.CircleGeometry(0.5, 7)),
   box: shape(new T.BoxGeometry(1, 2, 3, 2, 1, 3)),
   plane: shape(new T.PlaneGeometry(2, 3, 2, 2)),
   sphere: shape(new T.SphereGeometry(1.5, 8, 6)),

@@ -8,7 +8,7 @@ struct Shape {
     position: Vec<f32>,
     normal: Vec<f32>,
     uv: Vec<f32>,
-    index: Vec<u32>,
+    index: Option<Vec<u32>>,
 }
 #[derive(Deserialize)]
 struct Fixtures {
@@ -31,23 +31,54 @@ fn close(what: &str, ours: &[f32], theirs: &[f32]) {
     }
 }
 
+fn area(triangles: &[f32]) -> f32 {
+    let corner = |t: &[f32; 9], i: usize| Vec3::new(t[i], t[i + 1], t[i + 2]);
+    let triangles = triangles.as_chunks::<9>().0.iter();
+    triangles.map(|t| (corner(t, 3) - corner(t, 0)).cross(corner(t, 6) - corner(t, 0)).length() / 2.0).sum()
+}
+
 #[test]
 fn shapes_match_vertex_for_vertex() {
     let theirs = fixtures().geometries;
+    let hole = Outline::new([[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]).close();
+    let plate = Outline::new([[-3.0, -2.0], [2.0, -2.0], [3.0, -1.0], [3.0, 2.0]])
+        .quadratic_to([0.0, 3.0], [-3.0, 2.0], 4)
+        .close()
+        .hole(hole);
+    let cut = Extrusion { depth: 2.0, bevel_size: 0.1, bevel_thickness: 0.3, bevel_segments: 2 };
+    let bend = [[-8.0, 8.0, 3.0], [-6.0, 3.6, 2.0], [-4.6, 4.2, 1.7], [-4.0, 9.0, 1.0]];
+    let profile = [[0.0, -0.2], [0.9, -0.2], [1.0, 0.1], [0.5, 0.1], [0.0, 0.0]];
     for (name, ours) in [
         ("box", Geometry::cuboid_segments(Vec3::new(1.0, 2.0, 3.0), [2, 1, 3])),
         ("plane", Geometry::plane(Vec2::new(2.0, 3.0), [2, 2])),
         ("sphere", Geometry::sphere(1.5, 8, 6)),
         ("cylinder", Geometry::cylinder(0.5, 1.0, 2.0, 7, 2)),
         ("cone", Geometry::cone(1.0, 2.0, 6)),
+        ("openCylinder", Geometry::open_cylinder(0.15, 1.9, 6.9, 8, 1)),
+        ("roundedBox", Geometry::rounded_cuboid(Vec3::new(1.0, 2.0, 3.0), 2, 0.2)),
+        ("extrusion", Geometry::extrude(&plate, cut)),
+        ("tube", Geometry::tube(&Curve::new(bend.map(Vec3::from)), 12, 0.05, 6)),
+        ("lathe", Geometry::lathe(&profile, 7).transformed(Mat4::from_rotation_x(1.0))),
+        ("ring", Geometry::ring(0.7, 0.9, 5, -0.9, 1.9)),
+        ("circle", Geometry::circle(0.5, 7)),
         ("torus", Geometry::torus(1.0, 0.3, 5, 7)),
     ] {
         let theirs = &theirs[name];
+        let theirs_vertices = theirs.position.len() / 3;
         for (attribute, theirs) in [("position", &theirs.position), ("normal", &theirs.normal), ("uv", &theirs.uv)] {
             let AttributeData::F32(ours) = &ours.attribute(attribute).unwrap().data else { panic!() };
+            if name == "extrusion" {
+                // Its flat ends may be cut into other triangles, as long as they cover the same.
+                let caps = 24 * 3 * ours.len() / theirs_vertices;
+                close(&format!("{name} {attribute}"), &ours[caps..], &theirs[caps..]);
+                if attribute == "position" {
+                    assert!((area(&ours[..caps]) - area(&theirs[..caps])).abs() < 1e-3, "the ends' area");
+                }
+                continue;
+            }
             close(&format!("{name} {attribute}"), ours, theirs);
         }
-        assert_eq!(**ours.index().unwrap(), theirs.index, "{name} index");
+        assert_eq!(ours.index().map(|i| (**i).clone()), theirs.index, "{name} index");
     }
 }
 

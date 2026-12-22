@@ -171,6 +171,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "earcut"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beecb4bee051769371e9fd229b2168782e484bd50fc5f48e9ccce4172a0037d7"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -817,6 +826,7 @@ dependencies = [
 name = "three-core"
 version = "0.1.0"
 dependencies = [
+ "earcut",
  "glam",
  "serde",
  "serde_json",
