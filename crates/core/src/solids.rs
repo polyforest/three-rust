@@ -1,6 +1,6 @@
 //! Shapes three.js makes from curves and outlines, and its rounded box.
 
-use crate::{Attribute, AttributeData, Geometry};
+use crate::{Attribute, AttributeData, Color, Geometry};
 use glam::{DMat3, DVec2, DVec3, Mat3, Mat4, Vec2, Vec3};
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
@@ -455,6 +455,16 @@ impl Geometry {
             (name, Attribute::new(data, own.size))
         });
         Self::with_attributes(attributes.collect::<Vec<_>>(), None)
+    }
+
+    /// The same shape with every vertex in one colour, and no texture coordinates.
+    pub fn painted(&self, color: Color) -> Self {
+        let [r, g, b] = color.to_array();
+        let colors = AttributeData::F32([r, g, b, 1.0].repeat(self.vertex_count()));
+        let kept = self.attributes().filter(|(name, _)| !matches!(*name, "uv" | "color"));
+        let attributes = kept.map(|(name, own)| (name, (**own).clone()));
+        let attributes = attributes.chain([("color", Attribute::new(colors, 4))]);
+        Self::with_attributes(attributes.collect::<Vec<_>>(), self.index().map(|i| (**i).clone()))
     }
 
     /// `applyMatrix4`, for positions and normals of 32-bit floats.

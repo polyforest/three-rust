@@ -22,6 +22,13 @@ struct State {
     attributes: BTreeMap<&'static str, Attribute>,
 }
 
+fn rows(matrices: &[Mat4]) -> impl Iterator<Item = (&'static str, Attribute)> {
+    ["instanceRow0", "instanceRow1", "instanceRow2"].into_iter().enumerate().map(|(row, name)| {
+        let data = matrices.iter().flat_map(|m| m.row(row).to_array()).collect();
+        (name, Attribute::new(AttributeData::F32(data), 4))
+    })
+}
+
 impl Instances {
     pub fn new(count: u32, attributes: impl IntoIterator<Item = (&'static str, Attribute)>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -30,11 +37,12 @@ impl Instances {
     }
     /// `InstancedMesh`: a matrix for each copy.
     pub fn matrices(matrices: &[Mat4]) -> Self {
-        let rows = ["instanceRow0", "instanceRow1", "instanceRow2"].into_iter().enumerate().map(|(row, name)| {
-            let data = matrices.iter().flat_map(|m| m.row(row).to_array()).collect();
-            (name, Attribute::new(AttributeData::F32(data), 4))
-        });
-        Self::new(matrices.len() as u32, rows)
+        Self::new(matrices.len() as u32, rows(matrices))
+    }
+    /// Moves every copy, and draws as many as there are matrices.
+    pub fn set_matrices(&self, matrices: &[Mat4]) {
+        self.update(|attributes| attributes.extend(rows(matrices)));
+        self.set_count(matrices.len() as u32);
     }
     pub fn id(&self) -> u64 {
         self.id

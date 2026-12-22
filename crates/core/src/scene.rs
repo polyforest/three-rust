@@ -199,6 +199,18 @@ impl<M> Scene<M> {
         self.entry(id).map(|e| e.world)
     }
 
+    /// Where an object stands now, even if it or what it hangs from has moved since the last
+    /// [`update_world`](Self::update_world).
+    pub fn current_matrix(&self, id: ObjectId) -> Option<Mat4> {
+        let mut entry = self.entry(id)?;
+        let mut matrix = entry.object.matrix();
+        while let Some(parent) = entry.parent {
+            entry = self.entry(parent)?;
+            matrix = entry.object.matrix() * matrix;
+        }
+        Some(matrix)
+    }
+
     /// Everything under an object, parents before children.
     pub fn descendants(&self, id: ObjectId) -> Vec<ObjectId> {
         let mut all: Vec<_> = self.entry(id).map_or(Vec::new(), |e| e.children.clone());

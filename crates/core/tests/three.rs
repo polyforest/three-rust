@@ -126,3 +126,25 @@ fn removing_an_object_takes_its_children_and_its_name() {
     scene.visit(|_, _, _| seen += 1);
     assert_eq!(seen, 1);
 }
+
+#[test]
+fn a_moved_parent_moves_its_children_at_once() {
+    let mut scene = Scene::<()>::new();
+    let parent = scene.add(Object::default());
+    let child = scene.add_to(parent, Object::default().at(Vec3::X));
+    scene.update_world();
+    scene.get_mut(parent).unwrap().position = Vec3::Y;
+    let place = |matrix: Option<Mat4>| matrix.unwrap().transform_point3(Vec3::ZERO);
+    assert_eq!(place(scene.world_matrix(child)), Vec3::X);
+    assert_eq!(place(scene.current_matrix(child)), Vec3::new(1.0, 1.0, 0.0));
+}
+
+#[test]
+fn painted_shapes_keep_their_form() {
+    let shape = Geometry::cuboid(Vec3::ONE);
+    let painted = shape.painted(Color::hex(0xff0000));
+    assert_eq!(painted.attribute("position"), shape.attribute("position"));
+    assert!(painted.attribute("uv").is_none());
+    let AttributeData::F32(colors) = &painted.attribute("color").unwrap().data else { panic!() };
+    assert_eq!(colors[..4], [1.0, 0.0, 0.0, 1.0]);
+}
