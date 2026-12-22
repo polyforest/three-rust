@@ -4,7 +4,12 @@ use crate::{
     buffers::{UniformArena, format},
     textures::{Textures, layout_of},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::Future,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
 use three_core::{Geometry, Instances};
 use three_tsl::{BindingKind, Program, UniformBlock, UniformSource};
 use webgpu::*;
@@ -210,6 +215,7 @@ impl Pipeline {
         let own_layouts = layouts.clone();
         let compiling = device.create_render_pipeline_async(move |device| {
             let module = device.create_shader_module(None, wgsl);
+            report(&module);
             let layout = device.create_pipeline_layout(&GpuPipelineLayoutDescriptor {
                 label: None,
                 bind_group_layouts: &own_layouts.each_ref().map(Some),
@@ -348,5 +354,16 @@ fn blending(kind: Blending) -> GpuBlendState {
             GpuBlendState { color: add(One, OneMinusSrcAlpha), alpha: add(One, OneMinusSrcAlpha) }
         }
         Blending::Multiply => GpuBlendState { color: add(Dst, OneMinusSrcAlpha), alpha: add(Zero, One) },
+    }
+}
+
+/// Logs what the compiler has against a shader, since the error that follows only says that it has something.
+fn report(module: &GpuShaderModule) {
+    let info = std::pin::pin!(module.get_compilation_info());
+    // Natively it's there at once.
+    if let Poll::Ready(info) = info.poll(&mut Context::from_waker(Waker::noop())) {
+        for own in info.messages {
+            log::error!("{:?} at {:?}: {}", own.message_type, own.location, own.message);
+        }
     }
 }

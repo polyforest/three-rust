@@ -400,7 +400,8 @@ impl<'a> Builder<'a> {
                 }
                 Stmt::Loop { index, count, body } => {
                     let count = self.expr(*count);
-                    let i = self.fresh("i");
+                    // Not "i": the 32nd name would hide a type.
+                    let i = self.fresh("turn");
                     self.line(format!("for (var {i}: i32 = 0; {i} < {count}; {i}++) {{"));
                     self.nested(|b| {
                         b.name(*index, i);

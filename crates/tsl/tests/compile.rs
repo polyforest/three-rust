@@ -80,6 +80,21 @@ fn variables_read_as_they_are_when_used() {
     assert!(program.wgsl.contains("for (var"));
 }
 
+/// Names are numbered, and `i32` is a type.
+#[test]
+fn a_loop_can_come_after_any_number_of_variables() {
+    for count in 0..70 {
+        draw(func(|| {
+            let sum = float(0).to_var();
+            for i in 0..count {
+                sum.add_assign((uv().x() + i as f32).to_var());
+            }
+            repeat(4, |i| sum.add_assign(float(i)));
+            vec4((vec3(sum), 1))
+        }));
+    }
+}
+
 #[test]
 fn a_material_leaves_values_for_its_later_nodes() {
     // Outside func(): a variable of the whole stage.
