@@ -110,6 +110,37 @@ impl Texture {
         Self::new(device, label, size, format, &levels, options)
     }
 
+    /// One byte a pixel, with every smaller level worked out from them.
+    ///
+    /// # Panics
+    /// If there isn't one byte for each pixel.
+    pub fn from_bytes(
+        device: &GpuDevice,
+        label: &str,
+        size: [u32; 2],
+        pixels: Vec<u8>,
+        options: TextureOptions,
+    ) -> Self {
+        assert_eq!(pixels.len(), (size[0] * size[1]) as usize, "one byte a pixel");
+        let [mut w, mut h] = size.map(|v| v as usize);
+        let mut levels = vec![pixels];
+        while w > 1 || h > 1 {
+            let last = levels.last().expect("the first");
+            let next = [w, h].map(|own| (own / 2).max(1));
+            let mean = |i: usize| {
+                let [x, y] = [i % next[0] * 2, i / next[0] * 2];
+                let [right, below] = [(x + 1).min(w - 1), (y + 1).min(h - 1)];
+                let four = [(x, y), (right, y), (x, below), (right, below)];
+                ((four.iter().map(|(x, y)| u32::from(last[y * w + x])).sum::<u32>() + 2) / 4) as u8
+            };
+            let smaller = (0..next[0] * next[1]).map(mean).collect();
+            levels.push(smaller);
+            [w, h] = next;
+        }
+        let levels: Vec<_> = levels.iter().map(|own| &own[..]).collect();
+        Self::new(device, label, size, GpuTextureFormat::R8Unorm, &levels, options)
+    }
+
     /// `Data3DTexture`: one, two or four bytes for each point of a volume, with every smaller level worked
     /// out from them. Its sides are powers of two.
     ///
