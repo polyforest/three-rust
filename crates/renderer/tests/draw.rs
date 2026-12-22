@@ -583,6 +583,12 @@ fn a_whole_shadow_ignores_what_is_cut_out() {
     let [r, g, _] = look(&image, top);
     assert!((r - g).abs() < 10, "it is gone: {r} {g}");
     assert_eq!(look(&image, shade), dark, "its shadow stays");
+    boxes.update(|all| _ = all.insert("gone", Attribute::new(AttributeData::F32(vec![0.0]), 1)));
+    scene.get_mut(own).unwrap().shadow_only = true;
+    let (image, _) = stage.draw(&mut scene, &eye, &around);
+    let [r, g, _] = look(&image, top);
+    assert!((r - g).abs() < 10 && look(&image, shade) == dark, "nothing but its shadow");
+    boxes.update(|all| _ = all.insert("gone", Attribute::new(AttributeData::F32(vec![1.0]), 1)));
     scene.remove(own);
     add(&mut scene, false);
     let (image, _) = stage.draw(&mut scene, &eye, &around);

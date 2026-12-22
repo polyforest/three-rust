@@ -60,6 +60,8 @@ pub struct Object<M> {
     pub visible: bool,
     pub frustum_culled: bool,
     pub cast_shadow: bool,
+    /// It isn't seen itself, but only its shadow: that of a simpler shape, for example.
+    pub shadow_only: bool,
     pub receive_shadow: bool,
     /// Lower ones draw first, whatever their depth.
     pub render_order: i32,
@@ -78,6 +80,7 @@ impl<M> Default for Object<M> {
             visible: true,
             frustum_culled: true,
             cast_shadow: false,
+            shadow_only: false,
             receive_shadow: false,
             render_order: 0,
             mesh: None,

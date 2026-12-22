@@ -512,7 +512,7 @@ impl Renderer {
                     around,
                 ));
             };
-            if seen(&frustum) {
+            if !object.shadow_only && seen(&frustum) {
                 let clip = main.projection * main.view * world.w_axis;
                 let lit = material.shading != Shading::Basic;
                 let shadows = lit && object.receive_shadow && sun.is_some();
