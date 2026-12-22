@@ -1,6 +1,9 @@
 //! MeshStandardMaterial's lighting from three.js r186, without its optional layers.
 
-use crate::prefilter::{look_up, look_up_diffuse};
+use crate::{
+    material::direct_specular,
+    prefilter::{look_up, look_up_diffuse},
+};
 use three_core::{Light, Mat4, Vec3};
 use three_tsl::*;
 
@@ -197,13 +200,15 @@ fn sunlight(lights: &LightUniforms, map: TextureRef) -> Node {
     })
 }
 
-/// Light leaving the surface that a material's properties describe.
+/// Light leaving the surface that a material's properties describe. `shines` keeps its
+/// [`direct_specular`] apart too.
 pub(crate) fn lit_surface(
     lights: &LightUniforms,
     dfg: TextureRef,
     shadow: Option<TextureRef>,
     around: Option<(TextureRef, Node)>,
     ao: Option<Node>,
+    shines: bool,
 ) -> Node {
     func(|| {
         let (n, v) = (normal_view(), position_view_direction());
@@ -224,19 +229,28 @@ pub(crate) fn lit_surface(
             ])
         };
         let total = vec3(0).to_var();
+        if shines {
+            direct_specular().assign(vec3(0));
+        }
+        let add = |pair: Node| {
+            total.add_assign(pair.element(0) + pair.element(1));
+            if shines {
+                direct_specular().add_assign(pair.element(1));
+            }
+        };
         let sun = match shadow {
             Some(map) => lights.sun_color * sunlight(lights, map),
             None => lights.sun_color,
         };
         let pair = direct(lights.sun_direction, sun).to_var();
-        total.add_assign(pair.element(0) + pair.element(1));
+        add(pair);
         repeat(int(lights.count), |i| {
             let entry = |k: i32| lights.pool.element(i * STRIDE as i32 + k);
             let color = entry(1).to_var();
             let reach = REACH.call(&[entry(0), color.w(), entry(2), entry(3).xy(), position_view()]).to_var();
             when(reach.w().greater_than(0), || {
                 let pair = direct(reach.xyz(), color.xyz() * reach.w()).to_var();
-                total.add_assign(pair.element(0) + pair.element(1));
+                add(pair);
             });
         });
         // Vertical in world space, as three.js's hemisphere light is by default.

@@ -7,7 +7,7 @@ use std::{
     },
 };
 use three_core::Color;
-use three_tsl::Node;
+use three_tsl::{Node, Ty, property};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -70,12 +70,23 @@ pub struct Material {
     pub metalness_node: Option<Node>,
     pub emissive_node: Option<Node>,
     pub ambient_occlusion_node: Option<Node>,
+    /// The light that leaves the surface, in place of [`outgoing_light`], which it can read.
+    pub output_node: Option<Node>,
     /// Fragments where this is false aren't drawn, nor cast a shadow.
     pub mask_node: Option<Node>,
     /// `polygonOffsetFactor` and `polygonOffsetUnits`: below 0 brings it closer in depth.
     pub depth_offset: (f32, i32),
     look: OnceLock<u64>,
     values: RwLock<HashMap<&'static str, [f32; 4]>>,
+}
+
+/// What an `output_node` has to work with: the light that would have left the surface.
+pub fn outgoing_light() -> Node {
+    property("outgoingLight", Ty::VEC3)
+}
+/// How much of that is lights shining back from it.
+pub fn direct_specular() -> Node {
+    property("directSpecular", Ty::VEC3)
 }
 
 fn next_id() -> u64 {
@@ -124,6 +135,7 @@ impl Default for Material {
             metalness_node: None,
             emissive_node: None,
             ambient_occlusion_node: None,
+            output_node: None,
             mask_node: None,
             depth_offset: (0.0, 0),
             look: OnceLock::new(),
@@ -183,6 +195,7 @@ impl Material {
                 self.metalness_node,
                 self.emissive_node,
                 self.ambient_occlusion_node,
+                self.output_node,
                 self.mask_node,
             ]
             .map(|node| node.map(Node::id))

@@ -366,3 +366,75 @@ fn a_fragment_can_choose_its_depth_and_carry_its_own_opacity() {
     assert!(near(image.at(-0.5, 0.0), [255; 3]), "{:?}", image.at(-0.5, 0.0));
     assert!(near(image.at(0.5, 0.0), [179, 128, 128]), "{:?}", image.at(0.5, 0.0));
 }
+
+/// A pane in front of a red wall shows the wall's light and how far off it is, and light of its own.
+#[test]
+fn a_surface_shows_what_is_behind_it() {
+    let plane = Arc::new(Geometry::plane(Vec2::splat(1.0), [1, 1]));
+    for (whole, samples) in [(true, 4), (true, 1), (false, 4)] {
+        let mut stage = Stage::new();
+        let format = GpuTextureFormat::Rgba8Unorm;
+        stage.renderer = Renderer::new(&stage.device, RendererOptions { format, samples });
+        let mut scene = Scene::new();
+        let wall = Material::basic(Color::linear(0.5, 0.0, 0.0)).with(|m| m.tone_mapped = false);
+        scene.add(Object { scale: Vec3::splat(3.0), ..Object::mesh(plane.clone(), Arc::new(wall)) });
+        let pane = Material::standard(Color::BLACK, 1.0, 0.0).with(|m| {
+            (m.transparent, m.depth_write, m.tone_mapped) = (true, false, false);
+            let seen = tsl::texture(viewport_shared_texture(), tsl::screen_uv()).level(0).xyz();
+            let deep = tsl::texture(viewport_depth_texture(), tsl::screen_uv()).level(0);
+            let (near, far) = (tsl::camera_near(), tsl::camera_far());
+            let away = near * far / (far - (far - near) * deep);
+            // Three metres off, which is told in green.
+            m.output_node = Some(tsl::vec3((seen.x(), away / 6, 0)) + outgoing_light() + direct_specular());
+        });
+        scene.add(Object {
+            render_order: 2,
+            scale: Vec3::splat(0.5),
+            ..Object::mesh(plane.clone(), Arc::new(pane)).at(Vec3::Z)
+        });
+        let around = Environment { whole, ..Default::default() };
+        let (image, stats) = stage.draw(&mut scene, &camera(Vec3::Z * 3.0, Vec3::ZERO), &around);
+        assert_eq!(stats.draws, 2);
+        let (pane, wall) = (image.at(0.0, 0.0), image.at(0.8, 0.0));
+        println!("whole {whole}, {samples} samples: {pane:?} before {wall:?}");
+        if whole {
+            // The tone curve mixes channels, so only that both are there.
+            assert!(pane[0] > 100 && pane[1] > 100 && wall[1] < pane[1], "{pane:?} {wall:?}");
+        } else {
+            // What the display showed is taken for light, and half of it is told as green.
+            assert!((pane[1] - 188).abs() <= 1 && pane[0] > wall[0], "{pane:?} {wall:?}");
+        }
+    }
+}
+
+#[test]
+fn a_mirror_blurs() {
+    let mut stage = Stage::new();
+    let mut scene = Scene::new();
+    let plane = Arc::new(Geometry::plane(Vec2::new(1.0, 4.0), [1, 1]));
+    let bright = Material::basic(Color::linear(1.0, 1.0, 1.0)).with(|m| m.tone_mapped = false);
+    // Half of the view.
+    scene.add(Object::mesh(plane, Arc::new(bright)).at(Vec3::X * 0.5));
+    let mut mirror = Mirror::blurred();
+    let view = camera(Vec3::Z * 1.2071, Vec3::ZERO);
+    loop {
+        let target = mirror.target(&mut stage.renderer, [SIZE, SIZE]);
+        let drawn = stage.renderer.render(&mut scene, &view, &Environment::default(), target).compiling == 0;
+        if mirror.blur(&mut stage.renderer) && drawn {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let mut screen = Scene::new();
+    let shows = Material::basic(Color::WHITE).with(|m| {
+        m.tone_mapped = false;
+        m.color_node = Some(tsl::texture(mirror.texture, tsl::screen_uv()).level(9).xyz());
+    });
+    let whole = Object::mesh(Arc::new(Geometry::plane(Vec2::splat(2.0), [1, 1])), Arc::new(shows));
+    screen.add(whole);
+    let (image, _) = stage.draw(&mut screen, &view, &Environment::default());
+    // Half of the light, as the display encodes it.
+    for x in [-0.5, 0.5] {
+        assert!((image.at(x, 0.0)[0] - 188).abs() <= 2, "{:?}", image.at(x, 0.0));
+    }
+}

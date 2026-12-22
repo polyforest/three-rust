@@ -1,5 +1,6 @@
 use crate::{
     Blending, Material, Side,
+    behind::{viewport_depth_texture, viewport_shared_texture},
     buffers::{UniformArena, format},
     textures::{Textures, layout_of},
 };
@@ -81,6 +82,8 @@ pub(crate) struct Pipeline {
     pub render: Block,
     pub object: Block,
     pub streams: Vec<Stream>,
+    /// It reads what was drawn before it.
+    pub shows_behind: bool,
     program: Program,
     layouts: [GpuBindGroupLayout; 3],
     groups: Option<([GpuBindGroup; 3], (u64, u64))>,
@@ -232,6 +235,9 @@ impl Pipeline {
                 cache: None,
             })
         });
+        let behind = [viewport_shared_texture().id, viewport_depth_texture().id];
+        let shows_behind =
+            program.bindings.iter().any(|b| matches!(b.kind, BindingKind::Texture(own) if behind.contains(&own.id)));
         Self {
             compiling: Some(compiling),
             ready: None,
@@ -239,6 +245,7 @@ impl Pipeline {
             render: Block::new(&program.render),
             object: Block::new(&program.object),
             streams,
+            shows_behind,
             program,
             layouts,
             groups: None,

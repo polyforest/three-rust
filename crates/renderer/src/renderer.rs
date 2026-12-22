@@ -1,5 +1,6 @@
 use crate::{
     Material, Side, Texture, TextureOptions,
+    behind::{Behind, Copier, viewport_depth_texture, viewport_shared_texture},
     buffers::{Buffers, UniformArena},
     dfg::DFG,
     lighting::LightUniforms,
@@ -68,16 +69,29 @@ impl Camera {
 /// read [`texture`](Self::texture) at `screen_uv()` with x turned round.
 pub struct Mirror {
     pub texture: TextureRef,
-    own: Option<(Texture, [u32; 2])>,
+    /// It has smaller levels.
+    levels: bool,
+    own: Option<Glass>,
+}
+
+struct Glass {
+    size: [u32; 2],
+    /// Each level, largest first.
+    views: Vec<GpuTextureView>,
 }
 
 impl Default for Mirror {
     fn default() -> Self {
-        Self { texture: TextureRef::new(TextureKind::D2), own: None }
+        Self { texture: TextureRef::new(TextureKind::D2), levels: false, own: None }
     }
 }
 
 impl Mirror {
+    /// One whose material can read it at smaller levels, once [`blur`](Self::blur) has filled them.
+    pub fn blurred() -> Self {
+        Self { levels: true, ..Self::default() }
+    }
+
     /// The camera behind a mirror at `point`. `None` from behind it.
     pub fn camera(eye: &Camera, point: Vec3, normal: Vec3) -> Option<Camera> {
         let at = eye.world.w_axis.truncate();
@@ -107,12 +121,33 @@ impl Mirror {
 
     /// Where to draw the reflection.
     pub fn target(&mut self, renderer: &mut Renderer, size: [u32; 2]) -> Target<'_> {
-        if self.own.as_ref().is_none_or(|(_, own)| *own != size) {
-            let texture = Texture::target(&renderer.device, "mirror", size, LINEAR);
-            renderer.bind_texture(self.texture, texture.clone());
-            self.own = Some((texture, size));
+        if self.own.as_ref().is_none_or(|own| own.size != size) {
+            let levels = if self.levels { size[0].max(size[1]).max(1).ilog2() + 1 } else { 1 };
+            let texture = Texture::layered(&renderer.device, "mirror", size, LINEAR, levels);
+            let level = |i| {
+                let own =
+                    GpuTextureViewDescriptor { base_mip_level: i, mip_level_count: Some(1), ..Default::default() };
+                texture.texture.create_view(&own)
+            };
+            self.own = Some(Glass { size, views: (0..levels).map(level).collect() });
+            renderer.bind_texture(self.texture, texture);
         }
-        Target { view: &self.own.as_ref().unwrap().0.view, width: size[0], height: size[1], linear: true }
+        Target { view: &self.own.as_ref().unwrap().views[0], width: size[0], height: size[1], linear: true }
+    }
+
+    /// Fills the smaller levels from what was drawn. False while its shader compiles.
+    pub fn blur(&self, renderer: &mut Renderer) -> bool {
+        let device = &renderer.device;
+        let copier = renderer.half.get_or_insert_with(|| Copier::half(device));
+        let ready = copier.poll();
+        if let Some(own) = self.own.as_ref().filter(|_| ready) {
+            let mut encoder = device.create_command_encoder(Some("mirror"));
+            for pair in own.views.windows(2) {
+                copier.draw(device, &mut encoder, &pair[0], &pair[1]);
+            }
+            device.queue.submit([encoder.finish()]);
+        }
+        ready
     }
 }
 
@@ -159,6 +194,9 @@ pub struct Environment {
     /// material tone maps itself, which is cheaper, but glows and glass blend as they are shown.
     pub whole: bool,
     pub veil: Option<Veil>,
+    /// Shows the shadows of the last frame that cast any, as they were: for a mirror's view of a scene that
+    /// has already drawn them, or will next.
+    pub hold_shadows: bool,
 }
 
 impl Default for Environment {
@@ -172,6 +210,7 @@ impl Default for Environment {
             map_intensity: 1.0,
             whole: false,
             veil: None,
+            hold_shadows: false,
         }
     }
 }
@@ -249,6 +288,9 @@ struct Attachments {
     used: u64,
     color: Option<GpuTextureView>,
     depth: GpuTextureView,
+    /// The same, to be read.
+    deep: GpuTextureView,
+    behind: Option<Behind>,
     /// The picture before it is tone mapped.
     light: Option<GpuTextureView>,
 }
@@ -268,6 +310,11 @@ pub struct Renderer {
     attachments: Vec<Attachments>,
     prefilter: Option<Prefilter>,
     tone: Option<ToneMap>,
+    /// By how many samples there are.
+    depths: HashMap<u32, Copier>,
+    half: Option<Copier>,
+    /// Whose copies the materials read: their size, and what they are of.
+    behind: Option<([u32; 2], Surface)>,
     environment: u64,
     shadow_size: [u32; 2],
     shadow_view: GpuTextureView,
@@ -309,6 +356,9 @@ impl Renderer {
             attachments: Vec::new(),
             prefilter: None,
             tone: None,
+            depths: HashMap::new(),
+            half: None,
+            behind: None,
             environment: 0,
             shadow_size: [1, 1],
             shadow_view,
@@ -464,7 +514,7 @@ impl Renderer {
                     clip.z / clip.w,
                 );
             }
-            if object.cast_shadow && sun_frustum.as_ref().is_some_and(seen) {
+            if object.cast_shadow && !environment.hold_shadows && sun_frustum.as_ref().is_some_and(seen) {
                 want(shadow_pass(flipped), Around { shadows: false, environment: false, veil: None }, 0.0);
             }
         });
@@ -497,10 +547,29 @@ impl Renderer {
 
         // Gather every uniform, then upload them at once.
         self.uniforms.begin();
-        let cast = sun.as_ref().map(|sun| self.prepare(&casters, sun));
+        let cast = sun.as_ref().filter(|_| !environment.hold_shadows).map(|sun| self.prepare(&casters, sun));
         opaque.append(&mut transparent);
         let seen = self.prepare(&opaque, &main);
         self.uniforms.upload(&self.device);
+        let own = self.attach(size, surface);
+        // Everything before the first that shows what is behind it is drawn, and copied, on its own.
+        let split = seen.iter().position(|draw| self.pipelines[draw.pipeline].shows_behind);
+        let samples = if surface == Surface::Linear { 1 } else { self.options.samples };
+        if split.is_some() {
+            let device = &self.device;
+            if !self.depths.entry(samples).or_insert_with(|| Copier::depth(device, samples)).poll() {
+                stats.compiling += 1;
+            }
+            let format = if linear { LINEAR } else { self.options.format };
+            let attachments = &mut self.attachments[own];
+            let made = attachments.behind.is_none();
+            let behind = attachments.behind.get_or_insert_with(|| Behind::new(device, size, format));
+            if made || self.behind != Some((size, surface)) {
+                self.behind = Some((size, surface));
+                self.textures.bind(viewport_shared_texture(), behind.color.clone());
+                self.textures.bind(viewport_depth_texture(), behind.depth.clone());
+            }
+        }
         let mut bindable = HashSet::new();
         for draw in cast.iter().flatten().chain(&seen) {
             if !bindable.contains(&draw.pipeline)
@@ -525,34 +594,61 @@ impl Renderer {
             stats.shadow_draws = draws;
             pass.end();
         }
-        let own = self.attach(size, surface);
         let attachments = &self.attachments[own];
         let encode = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(0.41666) - 0.055 } as f64;
         let [r, g, b] = environment.background.to_array().map(|c| if linear { c as f64 } else { encode(c) });
         let a = f64::from(environment.background_opacity);
         let [r, g, b] = [r, g, b].map(|c| c * a);
         let picture = attachments.light.as_ref().unwrap_or(target.view);
-        let (view, resolve_target, store) = match &attachments.color {
-            Some(many) => (many, Some(picture), GpuStoreOp::Discard),
-            None => (picture, None, GpuStoreOp::Store),
+        let cleared = GpuLoadOp::Clear(GpuColor { r, g, b, a });
+        let mut draw = |encoder: &mut GpuCommandEncoder, draws: &[Draw], picture, first: bool, last: bool| {
+            let (view, resolve_target) = match &attachments.color {
+                Some(many) => (many, Some(picture)),
+                None => (picture, None),
+            };
+            let store = if last { GpuStoreOp::Discard } else { GpuStoreOp::Store };
+            let mut pass = encoder.begin_render_pass(&GpuRenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(GpuRenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: GpuOperations {
+                        load: if first { cleared } else { GpuLoadOp::Load },
+                        store: if resolve_target.is_some() { store } else { GpuStoreOp::Store },
+                    },
+                })],
+                depth_stencil_attachment: Some(GpuRenderPassDepthStencilAttachment {
+                    view: &attachments.depth,
+                    depth_ops: Some(GpuOperations {
+                        load: if first { GpuLoadOp::Clear(1.0) } else { GpuLoadOp::Load },
+                        store,
+                    }),
+                    stencil_ops: Some(GpuOperations {
+                        load: if first { GpuLoadOp::Clear(0) } else { GpuLoadOp::Load },
+                        store,
+                    }),
+                }),
+                ..Default::default()
+            });
+            let (draws, triangles) = self.draw(&mut pass, draws, &bindable);
+            stats.draws += draws;
+            stats.triangles += triangles;
+            pass.end();
         };
-        let mut pass = encoder.begin_render_pass(&GpuRenderPassDescriptor {
-            label: Some("scene"),
-            color_attachments: &[Some(GpuRenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target,
-                ops: GpuOperations { load: GpuLoadOp::Clear(GpuColor { r, g, b, a }), store },
-            })],
-            depth_stencil_attachment: Some(GpuRenderPassDepthStencilAttachment {
-                view: &attachments.depth,
-                depth_ops: Some(GpuOperations { load: GpuLoadOp::Clear(1.0), store: GpuStoreOp::Discard }),
-                stencil_ops: Some(GpuOperations { load: GpuLoadOp::Clear(0), store: GpuStoreOp::Discard }),
-            }),
-            ..Default::default()
-        });
-        (stats.draws, stats.triangles) = self.draw(&mut pass, &seen, &bindable);
-        pass.end();
+        match split.zip(attachments.behind.as_ref()) {
+            Some((at, behind)) => {
+                let before = if attachments.color.is_some() { &behind.color.view } else { picture };
+                draw(&mut encoder, &seen[..at], before, true, false);
+                if attachments.color.is_none() {
+                    let (from, to) = (picture.texture(), &behind.color.texture);
+                    encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), to.size());
+                }
+                self.depths[&samples].draw(&self.device, &mut encoder, &attachments.deep, &behind.depth.view);
+                draw(&mut encoder, &seen[at..], picture, false, true);
+            }
+            None => draw(&mut encoder, &seen, picture, true, true),
+        }
         if let (Some(light), Some(tone)) = (&attachments.light, &self.tone) {
             tone.draw(&self.device, &mut encoder, light, environment.exposure, target.view);
         }
@@ -677,7 +773,7 @@ impl Renderer {
         }
         let samples = if surface == Surface::Linear { 1 } else { self.options.samples };
         let create = |format, sample_count, read| {
-            let texture = self.device.create_texture(&GpuTextureDescriptor {
+            self.device.create_texture(&GpuTextureDescriptor {
                 label: Some("frame"),
                 size: GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
@@ -687,15 +783,19 @@ impl Renderer {
                 usage: GpuTextureUsage::RENDER_ATTACHMENT | read,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
-            });
-            texture.create_view(&Default::default())
+            })
         };
+        let whole = |own: GpuTexture| own.create_view(&Default::default());
         let none = GpuTextureUsage::empty();
         let format = if surface == Surface::Display { self.options.format } else { LINEAR };
-        let color = (samples > 1).then(|| create(format, samples, none));
-        let light = (surface == Surface::Whole).then(|| create(LINEAR, 1, GpuTextureUsage::TEXTURE_BINDING));
-        let depth = create(DEPTH, samples, none);
-        self.attachments.push(Attachments { size, surface, used: frame, color, depth, light });
+        let color = (samples > 1).then(|| whole(create(format, samples, none)));
+        let light = (surface == Surface::Whole)
+            .then(|| whole(create(LINEAR, 1, GpuTextureUsage::TEXTURE_BINDING | GpuTextureUsage::COPY_SRC)));
+        let depth = create(DEPTH, samples, GpuTextureUsage::TEXTURE_BINDING);
+        let deep =
+            depth.create_view(&GpuTextureViewDescriptor { aspect: GpuTextureAspect::DepthOnly, ..Default::default() });
+        let depth = whole(depth);
+        self.attachments.push(Attachments { size, surface, used: frame, color, depth, deep, behind: None, light });
         self.attachments.len() - 1
     }
 

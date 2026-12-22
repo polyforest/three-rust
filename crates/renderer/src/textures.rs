@@ -39,10 +39,21 @@ pub struct Texture {
 impl Texture {
     /// Something to draw into and then read, filtered.
     pub fn target(device: &GpuDevice, label: &str, size: [u32; 2], format: GpuTextureFormat) -> Self {
+        Self::layered(device, label, size, format, 1)
+    }
+
+    /// The same with smaller levels, which hold nothing yet.
+    pub(crate) fn layered(
+        device: &GpuDevice,
+        label: &str,
+        size: [u32; 2],
+        format: GpuTextureFormat,
+        levels: u32,
+    ) -> Self {
         let texture = device.create_texture(&GpuTextureDescriptor {
             label: Some(label),
             size: GpuExtent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
-            mip_level_count: 1,
+            mip_level_count: levels,
             sample_count: 1,
             dimension: GpuTextureDimension::D2,
             format,
@@ -261,6 +272,13 @@ impl Textures {
         }
         own
     }
+}
+
+/// Depth to read as a number.
+pub(crate) fn plain_depth(device: &GpuDevice, label: &str, size: [u32; 2]) -> Texture {
+    let texture = Texture::target(device, label, size, GpuTextureFormat::Depth32Float);
+    let sampler = sampler(device, TextureOptions { linear: false, ..Default::default() });
+    Texture { sampler, ..texture }
 }
 
 pub(crate) fn shadow_map(device: &GpuDevice, size: [u32; 2]) -> Texture {

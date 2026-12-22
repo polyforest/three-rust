@@ -3,6 +3,7 @@
 use crate::{
     Blending, Material, Shading, Veil,
     lighting::{LightUniforms, lit_surface},
+    material::outgoing_light,
 };
 use three_tsl::*;
 
@@ -76,10 +77,15 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, around: A
             normal_view().assign(material.normal_node.unwrap_or(normal_view_geometry()));
             let map = around.shadows.then_some(shared.shadow_map);
             let around = around.environment.then_some((shared.environment, shared.environment_intensity));
-            light = lit_surface(&shared.lights, shared.dfg, map, around, material.ambient_occlusion_node);
+            let shines = material.output_node.is_some();
+            light = lit_surface(&shared.lights, shared.dfg, map, around, material.ambient_occlusion_node, shines);
         }
         if material.emissive_node.is_some() || material.shading == Shading::Standard {
             light = light + material.emissive_node.map_or(material_emissive(), vec3);
+        }
+        if let Some(own) = material.output_node {
+            outgoing_light().assign(light);
+            light = vec3(own);
         }
         output().assign(vec4((light, diffuse_color().w())).max(0));
         let display = !context.render_target && !material.encoded;
