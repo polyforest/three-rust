@@ -480,10 +480,57 @@ impl Geometry {
             [-t, 0.0, 1.0],
         ]
         .map(DVec3::from);
+        Self::polyhedron(&corners, &FACES, radius, detail)
+    }
+
+    /// `OctahedronGeometry`.
+    pub fn octahedron(radius: f32, detail: u32) -> Self {
+        const FACES: [[usize; 3]; 8] =
+            [[0, 2, 4], [0, 4, 3], [0, 3, 5], [0, 5, 2], [1, 2, 5], [1, 5, 3], [1, 3, 4], [1, 4, 2]];
+        let corners = [DVec3::X, -DVec3::X, DVec3::Y, -DVec3::Y, DVec3::Z, -DVec3::Z];
+        Self::polyhedron(&corners, &FACES, radius, detail)
+    }
+
+    /// `DodecahedronGeometry`.
+    pub fn dodecahedron(radius: f32, detail: u32) -> Self {
+        // Three triangles to each of its twelve sides.
+        const SIDES: [[usize; 5]; 12] = [
+            [3, 11, 7, 15, 13],
+            [7, 19, 17, 6, 15],
+            [17, 4, 8, 10, 6],
+            [8, 0, 16, 2, 10],
+            [0, 12, 1, 18, 16],
+            [6, 10, 2, 13, 15],
+            [2, 16, 18, 3, 13],
+            [18, 1, 9, 11, 3],
+            [4, 14, 12, 0, 8],
+            [11, 9, 5, 19, 7],
+            [19, 5, 14, 4, 17],
+            [1, 12, 14, 5, 9],
+        ];
+        let t = f64::midpoint(1.0, 5.0_f64.sqrt());
+        let r = 1.0 / t;
+        let mut corners = Vec::new();
+        for x in [-1.0, 1.0] {
+            for y in [-1.0, 1.0] {
+                corners.extend([DVec3::new(x, y, -1.0), DVec3::new(x, y, 1.0)]);
+            }
+        }
+        for of in [|a, b| DVec3::new(0.0, a, b), |a, b| DVec3::new(a, b, 0.0), |a, b| DVec3::new(b, 0.0, a)] {
+            corners.extend(
+                [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(a, b): (f64, f64)| of(a * r, b * t)),
+            );
+        }
+        let faces: Vec<_> =
+            SIDES.iter().flat_map(|[a, b, c, d, e]| [[*a, *b, *c], [*a, *c, *d], [*a, *d, *e]]).collect();
+        Self::polyhedron(&corners, &faces, radius, detail)
+    }
+
+    fn polyhedron(corners: &[DVec3], faces: &[[usize; 3]], radius: f32, detail: u32) -> Self {
         let azimuth = |p: DVec3| p.z.atan2(-p.x);
         let cuts = detail + 1;
         let (mut position, mut normal, mut uv) = (Vec::new(), Vec::new(), Vec::new());
-        for face in FACES {
+        for face in faces {
             let [a, b, c] = face.map(|i| corners[i]);
             let at = |i: u32, j: u32| {
                 let up = f64::from(i) / f64::from(cuts);
@@ -639,5 +686,30 @@ impl Geometry {
             start += count;
         }
         Self::with_attributes(attributes.collect::<Vec<_>>(), Some(index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polyhedra_are_those_of_three() {
+        let sums = |own: &Geometry| {
+            ["position", "normal", "uv"].map(|name| {
+                let AttributeData::F32(own) = &own.attribute(name).unwrap().data else { panic!("floats") };
+                own.iter().enumerate().map(|(i, v)| f64::from(*v) * (i % 7 + 1) as f64).sum::<f64>()
+            })
+        };
+        for (own, count, wanted) in [
+            (Geometry::octahedron(1.5, 1), 96, [6.546, 4.364, 377.375]),
+            (Geometry::dodecahedron(1.5, 0), 108, [-1.360, 8.134, 451.949]),
+            (Geometry::icosahedron(1.5, 1), 240, [-26.121, -17.414, 978.064]),
+        ] {
+            assert_eq!(own.vertex_count(), count);
+            for (own, wanted) in sums(&own).into_iter().zip(wanted) {
+                assert!((own - wanted).abs() < 0.002, "{own} is not {wanted}");
+            }
+        }
     }
 }
