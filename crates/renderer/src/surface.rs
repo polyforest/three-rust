@@ -21,9 +21,6 @@ pub(crate) struct Shared {
 }
 
 fn diffuse(material: &Material, context: &BuildContext) {
-    if let Some(mask) = material.mask_node {
-        when(!mask, discard);
-    }
     let mut color = match material.color_node {
         Some(node) => vec4(node),
         None => vec4((material_color(), 1)),
@@ -41,6 +38,12 @@ fn diffuse(material: &Material, context: &BuildContext) {
     }
     if !material.transparent {
         diffuse_color().w().assign(1);
+    }
+}
+
+fn cut_out(mask: Option<Node>) {
+    if let Some(mask) = mask {
+        when(!mask, discard);
     }
 }
 
@@ -70,6 +73,7 @@ pub(crate) struct Around {
 
 fn color(material: &Material, shared: &Shared, context: &BuildContext, around: Around, veil: Option<Veil>) -> Node {
     func(|| {
+        cut_out(material.mask_node);
         diffuse(material, context);
         let mut light = diffuse_color().rgb();
         if material.shading != Shading::Basic {
@@ -156,14 +160,20 @@ pub(crate) fn color_program(
 
 /// Depth alone, for a shadow map. Only cut-out materials need a fragment.
 pub(crate) fn depth_program(material: &Material, context: &BuildContext) -> Program {
-    let cut = material.alpha_test || material.mask_node.is_some();
+    let mask = material.mask_node.filter(|_| !material.whole_shadow);
+    let cut = material.alpha_test || mask.is_some();
     Render {
         context,
         setup: setup(material, context),
         position: model_view_projection(),
         outputs: &[],
         depth: None,
-        fragment: cut.then(|| steps(|| diffuse(material, context))),
+        fragment: cut.then(|| {
+            steps(|| {
+                cut_out(mask);
+                diffuse(material, context);
+            })
+        }),
     }
     .build()
 }

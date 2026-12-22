@@ -78,6 +78,8 @@ pub struct Material {
     pub output_node: Option<Node>,
     /// Fragments where this is false aren't drawn, nor cast a shadow.
     pub mask_node: Option<Node>,
+    /// Its shadow is that of all of it, whatever `mask_node` says.
+    pub whole_shadow: bool,
     /// `polygonOffsetFactor` and `polygonOffsetUnits`: below 0 brings it closer in depth.
     pub depth_offset: (f32, i32),
     look: OnceLock<u64>,
@@ -142,6 +144,7 @@ impl Default for Material {
             ambient_occlusion_node: None,
             output_node: None,
             mask_node: None,
+            whole_shadow: false,
             depth_offset: (0.0, 0),
             look: OnceLock::new(),
             values: RwLock::new(values),
@@ -187,6 +190,7 @@ impl Material {
                 self.alpha_test,
                 self.vertex_colors,
                 self.flat_shading,
+                self.whole_shadow,
             ]
             .hash(&mut hasher);
             [

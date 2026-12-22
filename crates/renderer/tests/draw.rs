@@ -483,3 +483,64 @@ fn a_mirror_blurs() {
         assert!((image.at(x, 0.0)[0] - 188).abs() <= 2, "{:?}", image.at(x, 0.0));
     }
 }
+
+/// Something that the player looks through goes on shading what is behind it.
+#[test]
+fn a_whole_shadow_ignores_what_is_cut_out() {
+    let mut stage = Stage::new();
+    let mut scene = Scene::new();
+    let shadow = Shadow {
+        map_size: [1024; 2],
+        camera: Projection::Orthographic { left: -6.0, right: 6.0, top: 6.0, bottom: -6.0, near: 1.0, far: 30.0 },
+        bias: 0.0,
+        normal_bias: 0.02,
+        radius: 1.0,
+        intensity: 1.0,
+    };
+    let light = Light::Directional { color: Color::WHITE, intensity: 3.0, target: Vec3::ZERO, shadow: Some(shadow) };
+    scene.add(Object::light(light).at(Vec3::new(8.0, 10.0, 0.0)));
+    let ground = Material::standard(Color::hex(0x808080), 1.0, 0.0);
+    let ground = Object::mesh(Arc::new(Geometry::cuboid(Vec3::new(20.0, 0.2, 20.0))), Arc::new(ground));
+    scene.add(Object { receive_shadow: true, ..ground });
+    let gone = tsl::attribute("gone", tsl::Ty::FLOAT);
+    let mask = gone.less_than(0.5);
+    let folded = tsl::select(gone.greater_than_equal(1), tsl::vec4((0, 0, 0, 1)), tsl::model_view_projection());
+    let boxes = Instances::matrices(&[Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0))]);
+    boxes.update(|all| _ = all.insert("gone", Attribute::new(AttributeData::F32(vec![0.0]), 1)));
+    let boxes = Arc::new(boxes);
+    let red = |whole| {
+        Material::basic(Color::hex(0xff0000)).with(|m| {
+            (m.mask_node, m.vertex_node, m.whole_shadow) = (Some(mask), Some(folded), whole);
+        })
+    };
+    let shape = Arc::new(Geometry::cuboid(Vec3::ONE * 1.5));
+    let add = |scene: &mut Scene<_>, whole| {
+        let own = Object::mesh(shape.clone(), Arc::new(red(whole)));
+        scene.add(Object { instances: Some(boxes.clone()), cast_shadow: true, ..own })
+    };
+    let own = add(&mut scene, true);
+    let eye = camera(Vec3::new(0.0, 8.0, 8.0), Vec3::ZERO);
+    let around = Environment { background: Color::BLACK, ..Default::default() };
+    let screen = |p: Vec3| {
+        let clip = eye.projection.matrix() * eye.world.inverse() * p.extend(1.0);
+        (clip.x / clip.w, clip.y / clip.w)
+    };
+    let look = |image: &Image, at: Vec3| {
+        let (x, y) = screen(at);
+        image.at(x, y)
+    };
+    let (top, shade) = (Vec3::new(0.0, 1.75, 0.0), Vec3::new(-1.2, 0.1, 0.0));
+    let (image, _) = stage.draw(&mut scene, &eye, &around);
+    let [r, g, _] = look(&image, top);
+    assert!(r > 150 && g < 40, "it is seen: {r} {g}");
+    let dark = look(&image, shade);
+    boxes.update(|all| _ = all.insert("gone", Attribute::new(AttributeData::F32(vec![1.0]), 1)));
+    let (image, _) = stage.draw(&mut scene, &eye, &around);
+    let [r, g, _] = look(&image, top);
+    assert!((r - g).abs() < 10, "it is gone: {r} {g}");
+    assert_eq!(look(&image, shade), dark, "its shadow stays");
+    scene.remove(own);
+    add(&mut scene, false);
+    let (image, _) = stage.draw(&mut scene, &eye, &around);
+    assert!(look(&image, shade)[0] > dark[0] + 60, "its shadow goes along");
+}
