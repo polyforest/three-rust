@@ -8,7 +8,7 @@ use crate::{
     pipelines::{Block, Known, PassKind, Pipeline, Source, Stream},
     prefilter::{EnvironmentMap, FORMAT as LINEAR, Prefilter},
     surface::{Around, Shared, color_program, depth_program},
-    textures::{Textures, shadow_map},
+    textures::{Storage, Textures, shadow_map},
     tone::ToneMap,
 };
 use std::{
@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Weak},
 };
 use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Vec3, Vec4};
-use three_tsl::{BuildContext, Node, TextureKind, TextureRef, render_uniform};
+use three_tsl::{BuildContext, Node, StorageRef, TextureKind, TextureRef, render_uniform};
 use webgpu::*;
 
 const DEPTH: GpuTextureFormat = GpuTextureFormat::Depth24PlusStencil8;
@@ -386,6 +386,14 @@ impl Renderer {
     }
     pub fn unbind_texture(&mut self, name: TextureRef) {
         self.textures.unbind(name);
+    }
+
+    /// Lets shaders read these numbers.
+    pub fn bind_storage(&mut self, own: &Storage) {
+        self.textures.bind_storage(own);
+    }
+    pub fn unbind_storage(&mut self, name: StorageRef) {
+        self.textures.unbind_storage(name);
     }
 
     /// Whether every shader asked for so far has compiled.

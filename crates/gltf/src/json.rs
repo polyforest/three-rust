@@ -1,9 +1,9 @@
 //! The file's own description of itself.
 
-use crate::{Alpha, Gltf, Image, Map, Material, Node, Primitive, geometry, meshopt};
+use crate::{Alpha, Gltf, Image, Map, Material, Node, Primitive, Skin, geometry, meshopt};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
-use three_core::{Mat4, Quat, Vec3};
+use three_core::{Attribute, AttributeData, Mat4, Quat, Vec3};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -17,6 +17,7 @@ struct Document {
     textures: Vec<OwnTexture>,
     samplers: Vec<Sampler>,
     images: Vec<OwnImage>,
+    skins: Vec<OwnSkin>,
     extensions_required: Vec<String>,
 }
 
@@ -193,6 +194,15 @@ struct OwnPrimitive {
     indices: Option<usize>,
     material: Option<usize>,
     mode: Option<u32>,
+    #[serde(default)]
+    targets: Vec<BTreeMap<String, usize>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnSkin {
+    joints: Vec<usize>,
+    inverse_bind_matrices: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -200,6 +210,7 @@ struct OwnNode {
     #[serde(default)]
     name: String,
     mesh: Option<usize>,
+    skin: Option<usize>,
     #[serde(default)]
     children: Vec<usize>,
     translation: Option<[f32; 3]>,
@@ -270,6 +281,8 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
     let materials = std::mem::take(&mut document.materials);
     let materials = materials.into_iter().map(|own| own.build(&document)).collect::<Read<_>>()?;
 
+    let skins = document.skins.iter().map(|own| own.build(&document, &views)).collect::<Read<Vec<_>>>()?;
+
     let count = document.nodes.len();
     let mut parents = vec![0; count];
     for child in document.nodes.iter().flat_map(|node| &node.children) {
@@ -294,6 +307,9 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
             Some(mesh) => meshes.get(mesh).ok_or("a mesh is missing")?.clone(),
             None => Vec::new(),
         };
+        if node.skin.is_some_and(|own| own >= skins.len()) {
+            return Err("a skin is missing");
+        }
         let (scale, rotation, position) = match &node.matrix {
             Some(matrix) => Mat4::from_cols_array(matrix).to_scale_rotation_translation(),
             None => (
@@ -302,9 +318,32 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
                 node.translation.map_or(Vec3::ZERO, Vec3::from),
             ),
         };
-        Ok(Node { name: node.name, position, rotation, scale, children: node.children, primitives })
+        Ok(Node { name: node.name, position, rotation, scale, children: node.children, primitives, skin: node.skin })
     });
-    Ok(Gltf { nodes: nodes.collect::<Read<_>>()?, roots, materials, images })
+    let nodes = nodes.collect::<Read<_>>()?;
+    Ok(Gltf { nodes, roots, materials, images, skins })
+}
+
+impl OwnSkin {
+    fn build(&self, document: &Document, views: &[Cow<[u8]>]) -> Read<Skin> {
+        const MISSING: &str = "a skin's bones are missing";
+        if self.joints.iter().any(|own| *own >= document.nodes.len()) {
+            return Err(MISSING);
+        }
+        let inverses = match self.inverse_bind_matrices {
+            None => vec![Mat4::IDENTITY; self.joints.len()],
+            Some(at) => {
+                let accessor = document.accessors.get(at).filter(|own| own.r#type == "MAT4").ok_or(MISSING)?;
+                let numbers = accessor.floats(document, views)?;
+                numbers.as_chunks::<16>().0.iter().map(Mat4::from_cols_array).collect()
+            }
+        };
+        if inverses.len() < self.joints.len() {
+            Err(MISSING)
+        } else {
+            Ok(Skin { joints: self.joints.clone(), inverses })
+        }
+    }
 }
 
 impl View {
@@ -340,6 +379,7 @@ impl Accessor {
             "VEC2" => Ok(2),
             "VEC3" => Ok(3),
             "VEC4" => Ok(4),
+            "MAT4" => Ok(16),
             _ => Err("it has numbers of an unknown shape"),
         }
     }
@@ -417,6 +457,15 @@ impl OwnPrimitive {
             let count = count.unwrap_or(0) as u32;
             if index.iter().any(|v| *v >= count) { Err("a triangle has no such corner") } else { Ok(index) }
         });
-        Ok(Primitive { geometry: Arc::new(geometry(attributes, index.transpose()?)), material: self.material })
+        let morphs = self.targets.iter().map(|own| {
+            let accessor = find(*own.get("POSITION").ok_or("a morph target has no positions")?)?;
+            if accessor.components() != Ok(3) || Some(accessor.count) != count {
+                return Err("a morph target is incomplete");
+            }
+            Ok(Attribute::new(AttributeData::F32(accessor.floats(document, views)?), 3))
+        });
+        let morphs = morphs.collect::<Read<_>>()?;
+        let geometry = Arc::new(geometry(attributes, index.transpose()?));
+        Ok(Primitive { geometry, material: self.material, morphs })
     }
 }

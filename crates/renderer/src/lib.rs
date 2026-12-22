@@ -22,4 +22,4 @@ pub use material::{Blending, Material, Shading, Side, direct_specular, outgoing_
 pub use prefilter::EnvironmentMap;
 pub use renderer::{Camera, Environment, Fog, FrameStats, Mirror, Renderer, RendererOptions, Target, Veil};
 pub use room::room_environment;
-pub use textures::{Texture, TextureOptions, Wrap};
+pub use textures::{Storage, Texture, TextureOptions, Wrap};

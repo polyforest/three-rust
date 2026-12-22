@@ -2,13 +2,13 @@
 //!
 //! Vertices come out as 32-bit floats, whatever they were packed in. Materials are described and
 //! pictures come as they were packed: making shaders and textures of them is left to the caller.
-//! There are no skins, animations or morph targets yet.
+//! There are no animations yet.
 
 mod json;
 mod meshopt;
 
 use std::{fmt, sync::Arc};
-use three_core::{Attribute, AttributeData, Geometry, Mat4, Quat, Vec3};
+use three_core::{Attribute, AttributeData, Bone, Geometry, Mat4, Quat, Skeleton, Vec3};
 
 #[derive(Clone, Debug)]
 pub struct Gltf {
@@ -17,6 +17,16 @@ pub struct Gltf {
     pub roots: Vec<usize>,
     pub materials: Vec<Material>,
     pub images: Vec<Image>,
+    pub skins: Vec<Skin>,
+}
+
+/// The nodes that move a mesh.
+#[derive(Clone, Debug)]
+pub struct Skin {
+    /// In the order that `skinIndex` counts them.
+    pub joints: Vec<usize>,
+    /// `boneInverses`, one for each.
+    pub inverses: Vec<Mat4>,
 }
 
 /// How a surface looks, with the defaults of the format where the file says nothing.
@@ -83,6 +93,8 @@ pub struct Node {
     pub children: Vec<usize>,
     /// Its mesh, one for each material.
     pub primitives: Vec<Primitive>,
+    /// What moves its mesh.
+    pub skin: Option<usize>,
 }
 
 /// Nodes with the same mesh share its geometry.
@@ -90,6 +102,8 @@ pub struct Node {
 pub struct Primitive {
     pub geometry: Arc<Geometry>,
     pub material: Option<usize>,
+    /// How far each morph target moves every vertex.
+    pub morphs: Vec<Attribute>,
 }
 
 /// A mesh as it was modelled, with the places of its nodes worked into its vertices.
@@ -114,6 +128,43 @@ impl std::error::Error for Error {}
 impl Gltf {
     pub fn read(glb: &[u8]) -> Result<Self, Error> {
         json::read(glb).map_err(Error)
+    }
+
+    /// The bones of a skin, and which of them each of its joints is, as parents come first here.
+    ///
+    /// The nodes above its joints are left out, as three.js expects them to stay where they are.
+    ///
+    /// # Panics
+    /// If there is no such skin.
+    pub fn skeleton(&self, skin: usize) -> (Skeleton, Vec<usize>) {
+        let skin = &self.skins[skin];
+        let mut order = Vec::with_capacity(skin.joints.len());
+        let mut open: Vec<_> = self.roots.iter().rev().map(|root| (*root, None)).collect();
+        while let Some((at, parent)) = open.pop() {
+            let node = &self.nodes[at];
+            let joint = skin.joints.iter().position(|own| *own == at);
+            let own = joint.map(|joint| {
+                order.push((joint, parent));
+                order.len() - 1
+            });
+            open.extend(node.children.iter().rev().map(|child| (*child, own.or(parent))));
+        }
+        let bones = order.iter().map(|(joint, parent)| {
+            let node = &self.nodes[skin.joints[*joint]];
+            Bone {
+                name: node.name.clone(),
+                parent: *parent,
+                position: node.position,
+                rotation: node.rotation,
+                inverse: skin.inverses[*joint],
+            }
+        });
+        let bones = bones.collect();
+        let mut places = vec![0; order.len()];
+        for (at, (joint, _)) in order.iter().enumerate() {
+            places[*joint] = at;
+        }
+        (Skeleton { bones }, places)
     }
 
     /// Every mesh, in the order of the nodes.
@@ -193,6 +244,34 @@ mod tests {
         assert_eq!(leaf.map, Some(Map { image: 1, repeats: [false, true] }));
         assert_eq!(leaf.normal_map, Some(Map { image: 0, repeats: [true; 2] }));
         assert_eq!(&own.images[1].data[..], b"cde");
+    }
+
+    /// A child is listed before its parent, and its joint too.
+    #[test]
+    fn skins_have_their_bones_in_order() {
+        let text = r#"{
+            "nodes": [
+                {"name": "hand", "translation": [0, 1, 0]}, {"name": "arm", "children": [0], "translation": [2, 0, 0]},
+                {"name": "body", "mesh": 0, "skin": 0}
+            ],
+            "meshes": [{"primitives": [{
+                "attributes": {"POSITION": 0}, "targets": [{"POSITION": 0}]
+            }]}],
+            "skins": [{"joints": [0, 1]}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1, "type": "VEC3"}],
+            "bufferViews": [{"byteLength": 12}]
+        }"#;
+        let numbers: Vec<u8> = [3.0_f32, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let own = Gltf::read(&glb(text, &numbers)).unwrap();
+        let body = &own.nodes[2];
+        assert_eq!(body.primitives[0].morphs[0].data, AttributeData::F32(vec![3.0, 0.0, 0.0]));
+        let (skeleton, joints) = own.skeleton(body.skin.unwrap());
+        assert_eq!((skeleton.bones[0].name.as_str(), skeleton.bones[1].parent), ("arm", Some(0)));
+        assert_eq!(joints, [1, 0]);
+        let rest: Vec<_> = skeleton.bones.iter().map(|own| (own.position, own.rotation)).collect();
+        let mut rows = Vec::new();
+        skeleton.pose(Mat4::from_translation(Vec3::Z), &rest, &mut rows);
+        assert_eq!(rows[3..], [[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
     }
 
     #[test]

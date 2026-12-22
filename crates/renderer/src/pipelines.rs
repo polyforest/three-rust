@@ -309,7 +309,10 @@ impl Pipeline {
                     let Some(own) = textures.get(texture) else { return false };
                     GpuBindingResource::Sampler(&own.sampler)
                 }
-                BindingKind::Storage { .. } => return false,
+                BindingKind::Storage { buffer, .. } => {
+                    let Some(own) = textures.storage(buffer.id) else { return false };
+                    GpuBindingResource::Buffer(own.as_entire_buffer_binding())
+                }
             };
             entries.push(GpuBindGroupEntry { binding: b.binding, resource });
         }

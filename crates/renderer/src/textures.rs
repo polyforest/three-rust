@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
 };
-use three_tsl::{TextureKind, TextureRef};
+use three_tsl::{StorageRef, TextureKind, TextureRef, Ty};
 use webgpu::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -292,10 +292,39 @@ fn sampler(device: &GpuDevice, options: TextureOptions) -> GpuSampler {
     })
 }
 
-/// Which texture each [`TextureRef`] stands for.
+/// Numbers in GPU memory that shaders read by their place: [`StorageRef::element`].
+#[derive(Clone, Debug)]
+pub struct Storage {
+    pub name: StorageRef,
+    pub buffer: GpuBuffer,
+}
+
+impl Storage {
+    /// Room for `count` values of a type of one, two or four floats.
+    pub fn new(device: &GpuDevice, label: &str, ty: Ty, count: u32) -> Self {
+        let bytes = u64::from(count) * u64::from(ty.size()) * 4;
+        let buffer = device.create_buffer(&GpuBufferDescriptor {
+            label: Some(label),
+            size: bytes.max(16),
+            usage: GpuBufferUsage::STORAGE | GpuBufferUsage::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { name: StorageRef::new(ty, count), buffer }
+    }
+    /// Replaces the first values, before anything else is drawn.
+    ///
+    /// # Panics
+    /// If there is no room for so many.
+    pub fn write(&self, device: &GpuDevice, values: &[f32]) {
+        device.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(values));
+    }
+}
+
+/// Which texture each [`TextureRef`] stands for, and which buffer each [`StorageRef`].
 #[derive(Default)]
 pub(crate) struct Textures {
     bound: HashMap<u32, Texture>,
+    storage: HashMap<u32, GpuBuffer>,
     /// Moves when a binding does, so bind groups follow.
     pub generation: u64,
     warned: Mutex<bool>,
@@ -309,6 +338,17 @@ impl Textures {
     pub fn unbind(&mut self, name: TextureRef) {
         self.bound.remove(&name.id);
         self.generation += 1;
+    }
+    pub fn bind_storage(&mut self, own: &Storage) {
+        self.storage.insert(own.name.id, own.buffer.clone());
+        self.generation += 1;
+    }
+    pub fn unbind_storage(&mut self, name: StorageRef) {
+        self.storage.remove(&name.id);
+        self.generation += 1;
+    }
+    pub fn storage(&self, id: u32) -> Option<&GpuBuffer> {
+        self.storage.get(&id)
     }
     pub fn get(&self, id: u32) -> Option<&Texture> {
         let own = self.bound.get(&id);

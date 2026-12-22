@@ -2,11 +2,11 @@
 //! Each is one node, however often it is asked for, so shaders share what they work out.
 
 use crate::{
-    Node, Scalar, TextureRef, Ty, UniformGroup, cross, deferred, dot, float, func,
+    Node, Scalar, StorageRef, TextureRef, Ty, UniformGroup, cross, deferred, dot, float, func,
     functions::{attribute, builtin_uniform, property, varying, varying_property},
     mat3, mat4, material_reference,
     node::Kind,
-    normalize, select, texture, vec2, vec3, vec4,
+    normalize, select, steps, texture, vec2, vec3, vec4,
 };
 use std::sync::LazyLock;
 
@@ -168,6 +168,27 @@ pub fn transform_normal(normal: Node, matrix: Node) -> Node {
     let (x, y, z) = (m.element(0), m.element(1), m.element(2));
     let n = normal / vec3((dot(x, x), dot(y, y), dot(z, z)));
     m * n
+}
+
+/// `SkinnedMesh`: a statement that moves `position_local` and `normal_local` with four bones. `bones` has three rows
+/// of a matrix for each, beginning with bone 0 at `first`; `joints` and `weights` say which move a vertex, and how
+/// much.
+pub fn skinning(bones: StorageRef, first: Node, joints: Node, weights: Node) -> Node {
+    steps(|| {
+        let first = first.convert(Ty::INT).to_var();
+        let joints = (joints + 0.5).to_var();
+        let joint =
+            [joints.x(), joints.y(), joints.z(), joints.w()].map(|own| (own.convert(Ty::INT) * 3 + first).to_var());
+        let weight = [weights.x(), weights.y(), weights.z(), weights.w()];
+        let [x, y, z] = [0, 1, 2].map(|row| {
+            let own = joint.map(|joint| bones.element(joint + row));
+            (own[0] * weight[0] + own[1] * weight[1] + own[2] * weight[2] + own[3] * weight[3]).to_var()
+        });
+        let at = vec4((position_local(), 1)).to_var();
+        let normal = normal_local().to_var();
+        position_local().assign(vec3((dot(x, at), dot(y, at), dot(z, at))));
+        normal_local().assign(normalize(vec3((dot(x.xyz(), normal), dot(y.xyz(), normal), dot(z.xyz(), normal)))));
+    })
 }
 
 /// Encodes linear light for an sRGB display.

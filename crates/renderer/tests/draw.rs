@@ -484,6 +484,50 @@ fn a_mirror_blurs() {
     }
 }
 
+/// Two copies of a post with a bone at its foot and one halfway up, which bends in one of them.
+#[test]
+fn a_skin_bends_with_its_bones() {
+    let mut stage = Stage::new();
+    let shape = Geometry::cuboid(Vec3::new(0.3, 2.0, 0.3)).transformed(Mat4::from_translation(Vec3::Y));
+    let AttributeData::F32(at) = &shape.attribute("position").unwrap().data else { unreachable!() };
+    let upper = at.as_chunks::<3>().0.iter().map(|p| p[1] > 1.0);
+    let joints = upper.flat_map(|upper| [f32::from(upper), 0.0, 0.0, 0.0]).collect();
+    let weights = vec![[1.0, 0.0, 0.0, 0.0]; shape.vertex_count()].concat();
+    let numbers = |own| Attribute::new(AttributeData::F32(own), 4);
+    let shape = shape.with("skinIndex", numbers(joints)).with("skinWeight", numbers(weights));
+    let bone = |name: &str, parent, y: f32| Bone {
+        name: name.into(),
+        parent,
+        position: Vec3::Y * y,
+        rotation: Quat::IDENTITY,
+        inverse: Mat4::from_translation(Vec3::Y * -y),
+    };
+    let skeleton = Skeleton { bones: vec![bone("foot", None, 0.0), bone("top", Some(0), 1.0)] };
+    let mut rows = Vec::new();
+    for (x, bend) in [(-1.2, 0.0), (1.2, PI / 2.0)] {
+        let pose = [(Vec3::ZERO, Quat::IDENTITY), (Vec3::Y, Quat::from_rotation_z(bend))];
+        skeleton.pose(Mat4::from_translation(Vec3::X * x), &pose, &mut rows);
+    }
+    let bones = Storage::new(&stage.device, "bones", tsl::Ty::VEC4, 12);
+    bones.write(&stage.device, rows.as_flattened());
+    stage.renderer.bind_storage(&bones);
+    let copies = Instances::new(2, [("firstBone", Attribute::new(AttributeData::F32(vec![0.0, 6.0]), 1))]);
+    let near = Bounds { min: Vec3::splat(-3.0), max: Vec3::splat(3.0), center: Vec3::ZERO, radius: 6.0 };
+    let four = |name| tsl::attribute(name, tsl::Ty::VEC4);
+    let first = tsl::attribute("firstBone", tsl::Ty::FLOAT);
+    let moved = tsl::skinning(bones.name, first, four("skinIndex"), four("skinWeight"));
+    let red = Material::basic(Color::hex(0xff0000)).with(|m| (m.position_node, m.tone_mapped) = (Some(moved), false));
+    let mut scene = Scene::new();
+    let own = Object::mesh(Arc::new(shape), Arc::new(red));
+    scene.add(Object { instances: Some(Arc::new(copies.within(near))), ..own });
+    let eye = camera(Vec3::new(0.0, 1.0, 6.0), Vec3::Y);
+    let (image, _) = stage.draw(&mut scene, &eye, &Environment { background: Color::BLACK, ..Default::default() });
+    let shown = |x: f32, y: f32| image.at(x / 2.485, (y - 1.0) / 2.485)[0] > 200;
+    assert!(shown(-1.2, 0.3) && shown(-1.2, 1.8), "one stands");
+    // Its sides are straight from the ground to the end, which lies on its side.
+    assert!(shown(0.7, 0.5) && shown(0.3, 0.9) && !shown(1.2, 1.0), "the other is bent");
+}
+
 /// Something that the player looks through goes on shading what is behind it.
 #[test]
 fn a_whole_shadow_ignores_what_is_cut_out() {
