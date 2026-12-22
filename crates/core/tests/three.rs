@@ -13,6 +13,7 @@ struct Shape {
 #[derive(Deserialize)]
 struct Fixtures {
     geometries: HashMap<String, Shape>,
+    welded: Shape,
     child: Vec<f32>,
     projection: Vec<f32>,
     view: Vec<f32>,
@@ -61,6 +62,8 @@ fn shapes_match_vertex_for_vertex() {
         ("lathe", Geometry::lathe(&profile, 7).transformed(Mat4::from_rotation_x(1.0))),
         ("ring", Geometry::ring(0.7, 0.9, 5, -0.9, 1.9)),
         ("circle", Geometry::circle(0.5, 7)),
+        ("icosahedron", Geometry::icosahedron(0.3, 0)),
+        ("ball", Geometry::icosahedron(1.0, 2)),
         ("torus", Geometry::torus(1.0, 0.3, 5, 7)),
     ] {
         let theirs = &theirs[name];
@@ -80,6 +83,27 @@ fn shapes_match_vertex_for_vertex() {
         }
         assert_eq!(ours.index().map(|i| (**i).clone()), theirs.index, "{name} index");
     }
+}
+
+#[test]
+fn a_welded_shape_is_smooth() {
+    let theirs = fixtures().welded;
+    let ours = Geometry::icosahedron(1.0, 1).transformed(Mat4::from_scale(Vec3::new(1.0, 0.4, 2.0)));
+    let ours = ours.welded().with_normals();
+    for (name, theirs) in [("position", &theirs.position), ("normal", &theirs.normal)] {
+        let AttributeData::F32(ours) = &ours.attribute(name).unwrap().data else { panic!() };
+        close(name, ours, theirs);
+    }
+    assert_eq!(ours.index().map(|i| (**i).clone()), theirs.index);
+}
+
+#[test]
+fn copies_are_seen_where_they_stand() {
+    let ball = Geometry::sphere(1.0, 8, 6);
+    let copies = [Vec3::new(-10.0, 0.0, 0.0), Vec3::new(30.0, 0.0, 0.0)].map(Mat4::from_translation);
+    let own = ball.bounds().unwrap().of_copies(&copies).unwrap();
+    assert!((own.center.x - 10.0).abs() < 1e-4 && own.radius >= 21.0 && own.radius < 22.0, "{own:?}");
+    assert_eq!(ball.bounds().unwrap().of_copies(&[]), None);
 }
 
 #[test]

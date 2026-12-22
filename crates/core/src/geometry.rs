@@ -1,4 +1,4 @@
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -125,6 +125,21 @@ impl Bounds {
         let (min, max) = points().fold((first, first), |(min, max), p| (min.min(p), max.max(p)));
         let center = (min + max) * 0.5;
         let radius = points().map(|p| p.distance_squared(center)).fold(0.0, f32::max).sqrt();
+        Some(Self { min, max, center, radius })
+    }
+    /// Round all copies of what these are the bounds of.
+    pub fn of_copies(&self, copies: &[Mat4]) -> Option<Self> {
+        let spheres = || {
+            copies.iter().map(|copy| {
+                let scale = [copy.x_axis, copy.y_axis, copy.z_axis].map(|a| a.length_squared());
+                let largest = scale[0].max(scale[1]).max(scale[2]).sqrt();
+                (copy.transform_point3(self.center), self.radius * largest)
+            })
+        };
+        let boxes = spheres().map(|(center, radius)| (center - radius, center + radius));
+        let (min, max) = boxes.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
+        let center = (min + max) * 0.5;
+        let radius = spheres().map(|(own, radius)| own.distance(center) + radius).fold(0.0, f32::max);
         Some(Self { min, max, center, radius })
     }
 }

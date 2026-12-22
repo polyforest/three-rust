@@ -14,6 +14,7 @@ pub struct BuildContext {
     pub attributes: HashSet<&'static str>,
     pub double_sided: bool,
     pub back_side: bool,
+    pub flat_shading: bool,
     /// Drawing to a texture rather than the canvas.
     pub render_target: bool,
     /// The vertex in view space, if not where the object's matrix puts `position_local`.

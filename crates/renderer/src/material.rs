@@ -53,6 +53,8 @@ pub struct Material {
     pub encoded: bool,
     pub alpha_test: bool,
     pub vertex_colors: bool,
+    /// Lit by its faces, whatever its normals.
+    pub flat_shading: bool,
     /// Statements that move `position_local` and `normal_local`.
     pub position_node: Option<Node>,
     /// The vertex in view space, in place of where the object puts it: `face_camera()` for sprites.
@@ -124,6 +126,7 @@ impl Default for Material {
             encoded: false,
             alpha_test: false,
             vertex_colors: false,
+            flat_shading: false,
             position_node: None,
             view_position_node: None,
             vertex_node: None,
@@ -181,6 +184,7 @@ impl Material {
                 self.encoded,
                 self.alpha_test,
                 self.vertex_colors,
+                self.flat_shading,
             ]
             .hash(&mut hasher);
             [

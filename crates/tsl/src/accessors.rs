@@ -90,8 +90,11 @@ accessors! {
     /// 1 on front faces, −1 on back faces.
     face_direction = select(front_facing(), 1, -1);
     normal_world_geometry = varying(model_normal_matrix() * normal_local());
-    /// The smooth normal in view space, turned to the side being seen.
+    /// The normal in view space, turned to the side being seen: smooth, or its face's with flat shading.
     normal_view_geometry = deferred(Ty::VEC3, |context| {
+        if context.flat_shading {
+            return normalize(cross(position_view().dfdx(), -position_view().dfdy()));
+        }
         let n = normalize(varying((camera_view_matrix() * vec4((normal_world_geometry(), 0))).xyz()));
         if context.double_sided { n * face_direction() } else if context.back_side { -n } else { n }
     });

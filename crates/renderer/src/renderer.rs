@@ -487,9 +487,9 @@ impl Renderer {
             if object.instances.as_ref().is_some_and(|i| i.count() == 0) || geometry.vertex_count() == 0 {
                 return;
             }
-            let seen = |frustum: &Frustum| {
-                !object.frustum_culled || geometry.bounds().is_none_or(|bounds| frustum.sees(bounds, world))
-            };
+            let bounds = object.instances.as_ref().and_then(|own| own.bounds()).or(geometry.bounds());
+            let seen =
+                |frustum: &Frustum| !object.frustum_culled || bounds.is_none_or(|bounds| frustum.sees(bounds, world));
             let flipped = Mat3::from_mat4(*world).determinant() < 0.0;
             let mut want = |pass, around, depth| {
                 let instances = object.instances.clone();
@@ -752,6 +752,7 @@ impl Renderer {
             attributes,
             double_sided: material.side == Side::Double,
             back_side: material.side == Side::Back,
+            flat_shading: material.flat_shading,
             render_target: pass.color == Some(LINEAR),
             view_position: material.view_position_node,
         };

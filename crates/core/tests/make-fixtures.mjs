@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs"
 import { pathToFileURL } from "node:url"
 const T = await import(pathToFileURL(process.argv[2]).href)
 const jsm = new URL("../examples/jsm/", pathToFileURL(process.argv[2]))
+const { mergeVertices } = await import(new URL("utils/BufferGeometryUtils.js", jsm).href)
 const { RoundedBoxGeometry } = await import(new URL("geometries/RoundedBoxGeometry.js", jsm).href)
 const shape = (g) => ({
   position: [...g.attributes.position.array],
@@ -40,6 +41,8 @@ const geometries = {
   sphere: shape(new T.SphereGeometry(1.5, 8, 6)),
   cylinder: shape(new T.CylinderGeometry(0.5, 1, 2, 7, 2)),
   cone: shape(new T.ConeGeometry(1, 2, 6)),
+  icosahedron: shape(new T.IcosahedronGeometry(0.3, 0)),
+  ball: shape(new T.IcosahedronGeometry(1, 2)),
   torus: shape(new T.TorusGeometry(1, 0.3, 5, 7)),
 }
 const parent = new T.Object3D()
@@ -64,6 +67,11 @@ writeFileSync(
   new URL("fixtures.json", import.meta.url),
   JSON.stringify({
     geometries,
+    welded: (() => {
+      const g = mergeVertices(new T.IcosahedronGeometry(1, 1).deleteAttribute("normal").deleteAttribute("uv").scale(1, 0.4, 2))
+      g.computeVertexNormals()
+      return { position: [...g.attributes.position.array], normal: [...g.attributes.normal.array], uv: [], index: [...g.index.array] }
+    })(),
     child: child.matrixWorld.elements,
     projection: camera.projectionMatrix.elements,
     view: camera.matrixWorldInverse.elements,

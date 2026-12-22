@@ -64,7 +64,7 @@ pub struct Object<M> {
     /// Lower ones draw first, whatever their depth.
     pub render_order: i32,
     pub mesh: Option<(Arc<Geometry>, M)>,
-    /// Copies of the mesh. Their material places them, and nothing culls them by their own bounds.
+    /// Copies of the mesh, which are culled together.
     pub instances: Option<Arc<Instances>>,
     pub light: Option<Light>,
 }

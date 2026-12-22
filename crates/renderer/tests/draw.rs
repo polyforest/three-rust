@@ -141,6 +141,36 @@ fn like_materials_share_their_shaders() {
 }
 
 #[test]
+fn flat_shading_lights_faces() {
+    let mut stage = Stage::new();
+    let smooth = Geometry::sphere(1.0, 8, 6);
+    let mut draw = |geometry: Geometry, flat| {
+        let mut scene = Scene::new();
+        let material = Material::standard(Color::WHITE, 0.8, 0.0).with(|m| m.flat_shading = flat);
+        scene.add(Object::mesh(Arc::new(geometry), Arc::new(material)));
+        let sun = Light::Directional { color: Color::WHITE, intensity: 2.0, target: Vec3::ZERO, shadow: None };
+        scene.add(Object::light(sun).at(Vec3::new(3.0, 4.0, 5.0)));
+        let eye = camera(Vec3::new(0.4, 0.8, 3.0), Vec3::ZERO);
+        stage.draw(&mut scene, &eye, &Environment::default()).0
+    };
+    let [round, flat, faces] =
+        [draw(smooth.clone(), false), draw(smooth.clone(), true), draw(smooth.loose().with_normals(), false)];
+    // Inside a face the picture is even. Along edges a face's slope is a guess from the pixels round it.
+    let across = SIZE as usize * 4;
+    let inside = |i: usize| {
+        [4, 8, across - 4, across, across + 4, across * 2].iter().all(|d| {
+            let near =
+                |j: Option<usize>| j.and_then(|j| faces.0.get(j)).is_some_and(|own| own.abs_diff(faces.0[i]) < 3);
+            near(i.checked_sub(*d)) && near(Some(i + d))
+        })
+    };
+    let off = |a: &Image| (0..a.0.len()).filter(|i| inside(*i) && a.0[*i].abs_diff(faces.0[*i]) > 3).count();
+    // An edge between faces of nearly one shade can't be told from their insides.
+    assert!(off(&flat) < 200, "{} differ", off(&flat));
+    assert!(off(&round) > 20_000);
+}
+
+#[test]
 fn a_lit_scene_with_shadows_instances_and_fog() {
     let mut stage = Stage::new();
     let mut scene = Scene::new();

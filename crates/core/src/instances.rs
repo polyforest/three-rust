@@ -1,4 +1,4 @@
-use crate::{Attribute, AttributeData};
+use crate::{Attribute, AttributeData, Bounds};
 use glam::Mat4;
 use std::{
     collections::BTreeMap,
@@ -12,6 +12,7 @@ use std::{
 #[derive(Debug)]
 pub struct Instances {
     id: u64,
+    bounds: Option<Bounds>,
     state: RwLock<State>,
 }
 
@@ -33,11 +34,18 @@ impl Instances {
     pub fn new(count: u32, attributes: impl IntoIterator<Item = (&'static str, Attribute)>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let state = State { version: 0, count, attributes: attributes.into_iter().collect() };
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), state: RwLock::new(state) }
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), bounds: None, state: RwLock::new(state) }
     }
     /// `InstancedMesh`: a matrix for each copy.
     pub fn matrices(matrices: &[Mat4]) -> Self {
         Self::new(matrices.len() as u32, rows(matrices))
+    }
+    /// Culls the copies together by these bounds. Without any, they are culled by those of one of them.
+    pub fn within(self, bounds: Bounds) -> Self {
+        Self { bounds: Some(bounds), ..self }
+    }
+    pub fn bounds(&self) -> Option<&Bounds> {
+        self.bounds.as_ref()
     }
     /// Moves every copy, and draws as many as there are matrices.
     pub fn set_matrices(&self, matrices: &[Mat4]) {

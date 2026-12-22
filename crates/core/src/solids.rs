@@ -2,7 +2,10 @@
 
 use crate::{Attribute, AttributeData, Color, Geometry};
 use glam::{DMat3, DVec2, DVec3, Mat3, Mat4, Vec2, Vec3};
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::{
+    collections::HashMap,
+    f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU},
+};
 
 /// A path in the plane, for [`Geometry::extrude`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -435,6 +438,132 @@ impl Geometry {
         }
         let normal = [0.0, 0.0, 1.0].repeat(position.len() / 3);
         Self::new(position, normal, uv, Some(index))
+    }
+
+    /// `IcosahedronGeometry`: a ball of triangles that share no corners, each edge cut into `detail + 1`.
+    pub fn icosahedron(radius: f32, detail: u32) -> Self {
+        const FACES: [[usize; 3]; 20] = [
+            [0, 11, 5],
+            [0, 5, 1],
+            [0, 1, 7],
+            [0, 7, 10],
+            [0, 10, 11],
+            [1, 5, 9],
+            [5, 11, 4],
+            [11, 10, 2],
+            [10, 7, 6],
+            [7, 1, 8],
+            [3, 9, 4],
+            [3, 4, 2],
+            [3, 2, 6],
+            [3, 6, 8],
+            [3, 8, 9],
+            [4, 9, 5],
+            [2, 4, 11],
+            [6, 2, 10],
+            [8, 6, 7],
+            [9, 8, 1],
+        ];
+        let t = f64::midpoint(1.0, 5.0_f64.sqrt());
+        let corners = [
+            [-1.0, t, 0.0],
+            [1.0, t, 0.0],
+            [-1.0, -t, 0.0],
+            [1.0, -t, 0.0],
+            [0.0, -1.0, t],
+            [0.0, 1.0, t],
+            [0.0, -1.0, -t],
+            [0.0, 1.0, -t],
+            [t, 0.0, -1.0],
+            [t, 0.0, 1.0],
+            [-t, 0.0, -1.0],
+            [-t, 0.0, 1.0],
+        ]
+        .map(DVec3::from);
+        let azimuth = |p: DVec3| p.z.atan2(-p.x);
+        let cuts = detail + 1;
+        let (mut position, mut normal, mut uv) = (Vec::new(), Vec::new(), Vec::new());
+        for face in FACES {
+            let [a, b, c] = face.map(|i| corners[i]);
+            let at = |i: u32, j: u32| {
+                let up = f64::from(i) / f64::from(cuts);
+                let (a, b) = (a.lerp(c, up), b.lerp(c, up));
+                let point = if j == 0 && i == cuts { a } else { a.lerp(b, f64::from(j) / f64::from(cuts - i)) };
+                point.normalize() * f64::from(radius)
+            };
+            for i in 0..cuts {
+                for j in 0..2 * (cuts - i) - 1 {
+                    let k = j / 2;
+                    let own = if j % 2 == 0 {
+                        [at(i, k + 1), at(i + 1, k), at(i, k)]
+                    } else {
+                        [at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)]
+                    };
+                    let flat = (own[2] - own[1]).cross(own[0] - own[1]).normalize();
+                    let middle = azimuth((own[0] + own[1] + own[2]) / 3.0);
+                    let mut across = own.map(|p| match azimuth(p) / TAU + 0.5 {
+                        _ if p.x == 0.0 && p.z == 0.0 => middle / TAU + 0.5,
+                        1.0 if middle < 0.0 => 0.0,
+                        own => own,
+                    });
+                    // Where it goes round past the seam.
+                    let [least, most] = [f64::min, f64::max].map(|own| own(own(across[0], across[1]), across[2]));
+                    if most > 0.9 && least < 0.1 {
+                        across.iter_mut().filter(|own| **own < 0.2).for_each(|own| *own += 1.0);
+                    }
+                    for (p, u) in own.into_iter().zip(across) {
+                        position.extend(p.as_vec3().to_array());
+                        normal.extend(if detail == 0 { flat } else { p.normalize() }.as_vec3().to_array());
+                        let v = (-p.y).atan2(p.x.hypot(p.z)) / PI + 0.5;
+                        uv.extend([u as f32, (1.0 - v) as f32]);
+                    }
+                }
+            }
+        }
+        Self::new(position, normal, uv, None)
+    }
+
+    /// `computeVertexNormals`: smooth over shared corners, by the areas of the triangles that meet there.
+    pub fn with_normals(&self) -> Self {
+        let Some(AttributeData::F32(position)) = self.attribute("position").map(|own| &own.data) else {
+            return self.clone();
+        };
+        let points: Vec<_> = position.as_chunks::<3>().0.iter().map(|p| Vec3::from(*p).as_dvec3()).collect();
+        let mut sums = vec![DVec3::ZERO; points.len()];
+        let mut add = |own: [usize; 3]| {
+            let [a, b, c] = own.map(|i| points[i]);
+            let normal = (c - b).cross(a - b);
+            own.into_iter().for_each(|i| sums[i] += normal);
+        };
+        match self.index() {
+            Some(index) => index.as_chunks::<3>().0.iter().for_each(|own| add(own.map(|i| i as usize))),
+            None => (0..points.len() / 3).for_each(|i| add([i * 3, i * 3 + 1, i * 3 + 2])),
+        }
+        let normal = sums.iter().flat_map(|own| own.normalize_or_zero().as_vec3().to_array()).collect();
+        let kept = self.attributes().filter(|(name, _)| *name != "normal").map(|(name, own)| (name, (**own).clone()));
+        let attributes = kept.chain([("normal", Attribute::new(AttributeData::F32(normal), 3))]);
+        Self::with_attributes(attributes.collect::<Vec<_>>(), self.index().map(|i| (**i).clone()))
+    }
+
+    /// `mergeVertices` of the positions alone: corners in one place become one. It has no other attributes.
+    pub fn welded(&self) -> Self {
+        let Some(AttributeData::F32(all)) = self.attribute("position").map(|own| &own.data) else {
+            return self.clone();
+        };
+        let all = all.as_chunks::<3>().0;
+        let (mut known, mut position, mut index) = (HashMap::new(), Vec::new(), Vec::new());
+        let mut add = |p: &[f32; 3]| {
+            let place = p.map(|v| (f64::from(v) * 1e4 + 0.5) as i64);
+            index.push(*known.entry(place).or_insert_with(|| {
+                position.extend(p);
+                position.len() as u32 / 3 - 1
+            }));
+        };
+        match self.index() {
+            Some(own) => own.iter().for_each(|i| add(&all[*i as usize])),
+            None => all.iter().for_each(add),
+        }
+        Self::new(position, Vec::new(), Vec::new(), Some(index))
     }
 
     /// `toNonIndexed`: triangles that share no corners.
