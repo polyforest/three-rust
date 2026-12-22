@@ -1,5 +1,5 @@
 //! Draws on the machine's real GPU and reads the pixels back.
-use std::sync::Arc;
+use std::{f32::consts::PI, sync::Arc};
 use three_core::*;
 use three_renderer::*;
 use three_tsl as tsl;
@@ -138,6 +138,21 @@ fn like_materials_share_their_shaders() {
     assert_eq!(stage.renderer.render(&mut scene, &camera, &around, own).compiling, 0);
     let (image, _) = stage.draw(&mut scene, &camera, &around);
     assert_eq!((image.at(-0.6, 0.0), image.at(0.6, 0.0)), ([255, 0, 0], [0, 0, 255]));
+}
+
+#[test]
+fn a_matt_surface_shows_only_what_lights_give_it() {
+    let mut stage = Stage::new();
+    let mut scene = Scene::new();
+    let matt = Material::standard(Color::hex(0x5d8fc4), 0.3, 0.0).with(|m| {
+        (m.shading, m.tone_mapped) = (Shading::Lambert, false);
+    });
+    scene.add(Object::mesh(Arc::new(Geometry::plane(Vec2::splat(1.0), [1, 1])), Arc::new(matt)));
+    let sun = Light::Directional { color: Color::WHITE, intensity: PI, target: Vec3::ZERO, shadow: None };
+    scene.add(Object::light(sun).at(Vec3::Z * 5.0));
+    let (image, _) = stage.draw(&mut scene, &camera(Vec3::Z * 3.0, Vec3::ZERO), &Environment::default());
+    let off = image.at(0.0, 0.0).iter().zip([0x5d, 0x8f, 0xc4]).map(|(a, b)| (a - b).abs()).max();
+    assert!(off <= Some(1), "{:?}", image.at(0.0, 0.0));
 }
 
 #[test]

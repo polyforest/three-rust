@@ -197,11 +197,16 @@ impl Geometry {
 
     /// `TorusGeometry`: round z.
     pub fn torus(radius: f32, tube: f32, radial: u32, tubular: u32) -> Self {
+        Self::torus_arc(radius, tube, radial, tubular, TAU)
+    }
+
+    /// Part of a torus, from the x axis round by `arc`.
+    pub fn torus_arc(radius: f32, tube: f32, radial: u32, tubular: u32, arc: f64) -> Self {
         let mut mesh = Mesh::default();
         let (radius, tube) = (radius as f64, tube as f64);
         for j in 0..=radial {
             for i in 0..=tubular {
-                let (u, v) = (i as f64 / tubular as f64 * TAU, j as f64 / radial as f64 * TAU);
+                let (u, v) = (i as f64 / tubular as f64 * arc, j as f64 / radial as f64 * TAU);
                 let ring = radius + tube * v.cos();
                 let p = [ring * u.cos(), ring * u.sin(), tube * v.sin()];
                 let center = [radius * u.cos(), radius * u.sin(), 0.0];

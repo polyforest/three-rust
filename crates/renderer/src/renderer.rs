@@ -506,7 +506,7 @@ impl Renderer {
             };
             if seen(&frustum) {
                 let clip = main.projection * main.view * world.w_axis;
-                let lit = material.shading == Shading::Standard;
+                let lit = material.shading != Shading::Basic;
                 let shadows = lit && object.receive_shadow && sun.is_some();
                 want(
                     color_pass(flipped),

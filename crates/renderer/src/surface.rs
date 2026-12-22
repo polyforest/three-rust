@@ -72,15 +72,23 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, around: A
     func(|| {
         diffuse(material, context);
         let mut light = diffuse_color().rgb();
-        if material.shading == Shading::Standard {
+        if material.shading != Shading::Basic {
             standard(material, context);
+            let matt = material.shading == Shading::Lambert;
+            if matt {
+                roughness().assign(1);
+                specular_f90().assign(0);
+                specular_color().assign(vec3(0));
+                specular_color_blended().assign(vec3(0));
+                diffuse_contribution().assign(diffuse_color().rgb());
+            }
             normal_view().assign(material.normal_node.unwrap_or(normal_view_geometry()));
             let map = around.shadows.then_some(shared.shadow_map);
-            let around = around.environment.then_some((shared.environment, shared.environment_intensity));
+            let around = (around.environment && !matt).then_some((shared.environment, shared.environment_intensity));
             let shines = material.output_node.is_some();
             light = lit_surface(&shared.lights, shared.dfg, map, around, material.ambient_occlusion_node, shines);
         }
-        if material.emissive_node.is_some() || material.shading == Shading::Standard {
+        if material.emissive_node.is_some() || material.shading != Shading::Basic {
             light = light + material.emissive_node.map_or(material_emissive(), vec3);
         }
         if let Some(own) = material.output_node {

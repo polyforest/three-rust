@@ -31,6 +31,8 @@ pub enum Blending {
 pub enum Shading {
     /// `MeshBasicMaterial`: its own colour, unlit.
     Basic,
+    /// `MeshLambertMaterial`: matt, and lit by lights alone, not by what is around.
+    Lambert,
     /// `MeshStandardMaterial`.
     #[default]
     Standard,

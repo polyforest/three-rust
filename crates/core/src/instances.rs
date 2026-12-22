@@ -52,6 +52,19 @@ impl Instances {
         self.update(|attributes| attributes.extend(rows(matrices)));
         self.set_count(matrices.len() as u32);
     }
+    /// Moves one copy.
+    ///
+    /// # Panics
+    /// If the copies have no matrices, or there is no such copy.
+    pub fn set_matrix(&self, copy: usize, matrix: Mat4) {
+        self.update(|attributes| {
+            for (row, name) in ["instanceRow0", "instanceRow1", "instanceRow2"].into_iter().enumerate() {
+                let own = attributes.get_mut(name).map(|own| &mut own.data);
+                let Some(AttributeData::F32(own)) = own else { panic!("copies without matrices") };
+                own[copy * 4..][..4].copy_from_slice(&matrix.row(row).to_array());
+            }
+        });
+    }
     /// The matrix of every copy that is drawn. Copies without one have none.
     pub fn to_matrices(&self) -> Vec<Mat4> {
         let state = self.state.read().unwrap();
