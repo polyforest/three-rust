@@ -171,6 +171,39 @@ impl Texture {
         Self { texture, view, sampler: sampler(device, options) }
     }
 
+    /// `Data3DTexture` with nothing but its own points, of whatever format. Its sides can have any length.
+    ///
+    /// # Panics
+    /// If the points don't fill it.
+    pub fn grid(
+        device: &GpuDevice,
+        label: &str,
+        size: [u32; 3],
+        format: GpuTextureFormat,
+        points: &[u8],
+        options: TextureOptions,
+    ) -> Self {
+        let bytes = format.block_copy_size(None).expect("a format of colours");
+        assert_eq!(points.len(), (size.iter().product::<u32>() * bytes) as usize, "all points of the volume");
+        let extent = GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] };
+        let texture = device.create_texture(&GpuTextureDescriptor {
+            label: Some(label),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: GpuTextureDimension::D3,
+            format,
+            usage: GpuTextureUsage::TEXTURE_BINDING | GpuTextureUsage::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let layout =
+            GpuTexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0] * bytes), rows_per_image: Some(size[1]) };
+        device.queue.write_texture(texture.as_image_copy(), points, layout, extent);
+        let view = texture.create_view(&Default::default());
+        Self { texture, view, sampler: sampler(device, options) }
+    }
+
     /// Uploads mip levels, largest first, of `format`. Blocks of compressed formats are in rows.
     pub fn new(
         device: &GpuDevice,
