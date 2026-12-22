@@ -74,9 +74,20 @@ pub struct Material {
     values: RwLock<HashMap<&'static str, [f32; 4]>>,
 }
 
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Another material that looks the same, to change without touching the first.
+impl Clone for Material {
+    fn clone(&self) -> Self {
+        Self { id: next_id(), look: OnceLock::new(), values: RwLock::new(self.values.read().unwrap().clone()), ..*self }
+    }
+}
+
 impl Default for Material {
     fn default() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let values = HashMap::from([
             ("color", [1.0; 4]),
             ("opacity", [1.0; 4]),
@@ -86,7 +97,7 @@ impl Default for Material {
             ("alphaTest", [0.0; 4]),
         ]);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             shading: Shading::Standard,
             side: Side::Front,
             transparent: false,

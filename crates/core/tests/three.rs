@@ -148,3 +148,54 @@ fn painted_shapes_keep_their_form() {
     let AttributeData::F32(colors) = &painted.attribute("color").unwrap().data else { panic!() };
     assert_eq!(colors[..4], [1.0, 0.0, 0.0, 1.0]);
 }
+
+#[test]
+fn a_ray_meets_the_near_side_and_nothing_from_within() {
+    let ball = Geometry::sphere(1.0, 64, 32);
+    let ray = |origin, direction| ball.hit(&Ray { origin, direction });
+    let hit = ray(Vec3::new(0.1, 5.0, 0.05), Vec3::NEG_Y).unwrap();
+    assert!((hit.point.length() - 1.0).abs() < 0.01 && hit.normal.y > 0.95);
+    assert!((hit.distance - (5.0 - hit.point.y)).abs() < 1e-5);
+    assert!(ray(Vec3::new(0.1, 5.0, 0.05), Vec3::Y).is_none());
+    assert!(ray(Vec3::new(0.1, 0.0, 0.05), Vec3::Y).is_none(), "only from outside");
+    assert!(ray(Vec3::new(1.1, 5.0, 0.0), Vec3::NEG_Y).is_none());
+
+    let corners = [Vec3::ZERO, Vec3::X * 2.0, Vec3::Y];
+    let meets = |x, y| Ray { origin: Vec3::new(x, y, 3.0), direction: Vec3::NEG_Z }.meets(corners).is_some();
+    assert!(meets(0.1, 0.1) && meets(1.7, 0.1) && meets(0.1, 0.9));
+    assert!(!meets(-0.1, 0.1) && !meets(0.1, -0.1) && !meets(-0.1, -0.1) && !meets(1.7, 0.2));
+}
+
+#[test]
+fn a_decal_covers_what_its_box_holds() {
+    let plate = Geometry::cuboid(Vec3::new(4.0, 4.0, 1.0));
+    let turn = Quat::from_rotation_z(0.7);
+    let patch = plate.decal(Vec3::new(0.2, 0.1, 0.5), turn, Vec3::new(2.0, 1.0, 0.4));
+    let area: f32 = patch.triangles().map(|[a, b, c]| (b - a).cross(c - a).length() / 2.0).sum();
+    assert!((area - 2.0).abs() < 1e-4, "{area}");
+    assert!(patch.triangles().all(|[a, b, c]| (b - a).cross(c - a).z > -1e-6));
+    let AttributeData::F32(uv) = &patch.attribute("uv").unwrap().data else { panic!() };
+    assert!(uv.iter().all(|v| (-1e-5..=1.00001).contains(v)));
+    let bounds = patch.bounds().unwrap();
+    assert!((bounds.center - Vec3::new(0.2, 0.1, 0.5)).length() < 1e-4);
+    assert_eq!(plate.decal(Vec3::splat(9.0), turn, Vec3::ONE).vertex_count(), 0);
+}
+
+#[test]
+fn an_object_stays_put_as_it_changes_hands() {
+    let mut scene = Scene::<()>::new();
+    let turned = Object { rotation: Quat::from_rotation_y(0.4), scale: Vec3::splat(2.0), ..Object::default() };
+    let parent = scene.add(turned.at(Vec3::Y));
+    let flipped =
+        Object { rotation: Quat::from_rotation_x(0.3), scale: Vec3::new(1.0, -1.0, 1.0), ..Object::default() };
+    let child = scene.add_to(parent, flipped.at(Vec3::X));
+    let other = scene.add(Object::default().at(Vec3::Z));
+    let before = scene.current_matrix(child).unwrap();
+    for next in [Some(other), None, Some(parent)] {
+        scene.attach(child, next);
+        assert!(scene.current_matrix(child).unwrap().abs_diff_eq(before, 1e-5));
+    }
+    scene.attach(child, None);
+    scene.remove(parent);
+    assert!(scene.get(child).is_some());
+}

@@ -178,6 +178,31 @@ impl<M> Scene<M> {
         }
     }
 
+    /// `attach`: hangs an object from another, or from nothing, without moving it. A turned object in
+    /// a parent that is stretched more one way than another can't keep its exact shape.
+    ///
+    /// # Panics
+    /// If `parent` was removed, or is the object or something under it.
+    pub fn attach(&mut self, id: ObjectId, parent: Option<ObjectId>) {
+        let Some(place) = self.current_matrix(id) else { return };
+        let frame = parent.map_or(Mat4::IDENTITY, |parent| {
+            assert!(parent != id && !self.descendants(id).contains(&parent), "an object can't hang from itself");
+            self.current_matrix(parent).expect("the parent isn't in this scene")
+        });
+        match self.entry(id).unwrap().parent {
+            Some(old) => self.entry_mut(old).unwrap().children.retain(|c| *c != id),
+            None => self.roots.retain(|r| *r != id),
+        }
+        match parent {
+            Some(parent) => self.entry_mut(parent).unwrap().children.push(id),
+            None => self.roots.push(id),
+        }
+        let entry = self.entry_mut(id).unwrap();
+        entry.parent = parent;
+        let own = &mut entry.object;
+        (own.scale, own.rotation, own.position) = (frame.inverse() * place).to_scale_rotation_translation();
+    }
+
     fn entry(&self, id: ObjectId) -> Option<&Entry<M>> {
         let slot = self.slots.get(id.slot as usize)?;
         slot.entry.as_ref().filter(|_| slot.generation == id.generation)

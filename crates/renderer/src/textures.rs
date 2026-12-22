@@ -15,11 +15,13 @@ pub struct TextureOptions {
     pub wrap: Wrap,
     pub linear: bool,
     pub anisotropy: u16,
+    /// Its colours are encoded as sRGB, and read as linear light.
+    pub srgb: bool,
 }
 
 impl Default for TextureOptions {
     fn default() -> Self {
-        Self { wrap: Wrap::Clamp, linear: true, anisotropy: 1 }
+        Self { wrap: Wrap::Clamp, linear: true, anisotropy: 1, srgb: false }
     }
 }
 
@@ -85,7 +87,67 @@ impl Texture {
             (w, h) = (nw, nh);
         }
         let levels: Vec<&[u8]> = levels.iter().map(|l| &l[..]).collect();
-        Self::new(device, label, size, GpuTextureFormat::Rgba8Unorm, &levels, options)
+        let format = if options.srgb { GpuTextureFormat::Rgba8UnormSrgb } else { GpuTextureFormat::Rgba8Unorm };
+        Self::new(device, label, size, format, &levels, options)
+    }
+
+    /// `Data3DTexture`: one byte for each point of a volume, with every smaller level worked out from
+    /// them. Its sides are powers of two.
+    ///
+    /// # Panics
+    /// If there isn't a byte for each point.
+    pub fn volume(device: &GpuDevice, label: &str, size: [u32; 3], points: &[u8], options: TextureOptions) -> Self {
+        assert_eq!(points.len(), size.iter().product::<u32>() as usize, "a byte a point");
+        let extent = GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] };
+        let texture = device.create_texture(&GpuTextureDescriptor {
+            label: Some(label),
+            size: extent,
+            mip_level_count: size.iter().max().unwrap().ilog2() + 1,
+            sample_count: 1,
+            dimension: GpuTextureDimension::D3,
+            format: GpuTextureFormat::R8Unorm,
+            usage: GpuTextureUsage::TEXTURE_BINDING | GpuTextureUsage::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let mut own = points.to_vec();
+        let mut now = size.map(|v| v as usize);
+        for level in 0..texture.mip_level_count() {
+            let place = GpuTexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: level,
+                origin: GpuOrigin3d::ZERO,
+                aspect: GpuTextureAspect::All,
+            };
+            let [width, height, depth] = now.map(|v| v as u32);
+            let layout =
+                GpuTexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: Some(height) };
+            device.queue.write_texture(
+                place,
+                &own,
+                layout,
+                GpuExtent3d { width, height, depth_or_array_layers: depth },
+            );
+            let next = now.map(|v| (v / 2).max(1));
+            let mut smaller = Vec::with_capacity(next.iter().product());
+            for z in 0..next[2] {
+                for y in 0..next[1] {
+                    for x in 0..next[0] {
+                        let sum: u32 = (0..8)
+                            .map(|k| {
+                                let [x, y, z] = [x * 2 + (k & 1), y * 2 + (k >> 1 & 1), z * 2 + (k >> 2)];
+                                let [x, y, z] = [x.min(now[0] - 1), y.min(now[1] - 1), z.min(now[2] - 1)];
+                                u32::from(own[(z * now[1] + y) * now[0] + x])
+                            })
+                            .sum();
+                        smaller.push(((sum + 4) / 8) as u8);
+                    }
+                }
+            }
+            (own, now) = (smaller, next);
+        }
+        let view = texture.create_view(&Default::default());
+        Self { texture, view, sampler: sampler(device, options) }
     }
 
     /// Uploads mip levels, largest first, of `format`. Blocks of compressed formats are in rows.

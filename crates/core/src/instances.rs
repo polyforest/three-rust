@@ -44,6 +44,17 @@ impl Instances {
         self.update(|attributes| attributes.extend(rows(matrices)));
         self.set_count(matrices.len() as u32);
     }
+    /// The matrix of every copy that is drawn. Copies without one have none.
+    pub fn to_matrices(&self) -> Vec<Mat4> {
+        let state = self.state.read().unwrap();
+        let row = |name| match state.attributes.get(name).map(|own: &Attribute| &own.data) {
+            Some(AttributeData::F32(own)) => own.as_chunks::<4>().0,
+            _ => &[],
+        };
+        let [x, y, z] = ["instanceRow0", "instanceRow1", "instanceRow2"].map(row);
+        let rows = x.iter().zip(y).zip(z).take(state.count as usize);
+        rows.map(|((x, y), z)| Mat4::from_cols_array_2d(&[*x, *y, *z, [0.0, 0.0, 0.0, 1.0]]).transpose()).collect()
+    }
     pub fn id(&self) -> u64 {
         self.id
     }
