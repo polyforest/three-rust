@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
 use three_tsl::{TextureKind, TextureRef};
 use webgpu::*;
 
@@ -72,6 +75,13 @@ impl Texture {
         let first: Vec<u8> = if flip { pixels.rchunks(row).flatten().copied().collect() } else { pixels.to_vec() };
         let mut levels = vec![first];
         let [mut w, mut h] = size.map(|v| v as usize);
+        let average = |four: [u8; 4], shown: bool| {
+            if shown && options.srgb {
+                to_shown(four.iter().map(|v| LIGHT[usize::from(*v)]).sum::<f32>() / 4.0)
+            } else {
+                ((four.iter().map(|v| u32::from(*v)).sum::<u32>() + 2) / 4) as u8
+            }
+        };
         while w > 1 || h > 1 {
             let last = levels.last().unwrap();
             let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
@@ -80,7 +90,7 @@ impl Texture {
                 for x in 0..nw {
                     let of = |dx: usize, dy: usize| ((y * 2 + dy).min(h - 1) * w + (x * 2 + dx).min(w - 1)) * 4;
                     let four = [of(0, 0), of(1, 0), of(0, 1), of(1, 1)];
-                    next.extend((0..4).map(|c| ((four.iter().map(|i| last[i + c] as u32).sum::<u32>() + 2) / 4) as u8));
+                    next.extend((0..4).map(|c| average(four.map(|i| last[i + c]), c < 3)));
                 }
             }
             levels.push(next);
@@ -191,6 +201,20 @@ impl Texture {
         let view = texture.create_view(&Default::default());
         Self { texture, view, sampler: sampler(device, options) }
     }
+}
+
+/// How much light each value of a picture stands for.
+static LIGHT: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|v| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    })
+});
+fn to_shown(light: f32) -> u8 {
+    // The value whose light is nearest, without a power for every pixel.
+    let above = LIGHT.partition_point(|own| *own < light).min(255);
+    let below = above.saturating_sub(1);
+    if light - LIGHT[below] < LIGHT[above] - light { below as u8 } else { above as u8 }
 }
 
 fn sampler(device: &GpuDevice, options: TextureOptions) -> GpuSampler {
