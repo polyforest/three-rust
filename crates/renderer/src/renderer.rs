@@ -8,13 +8,14 @@ use crate::{
     prefilter::{EnvironmentMap, FORMAT as LINEAR, Prefilter},
     surface::{Around, Shared, color_program, depth_program},
     textures::{Textures, shadow_map},
+    tone::ToneMap,
 };
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
 use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Vec3, Vec4};
-use three_tsl::{BuildContext, TextureKind, TextureRef, render_uniform};
+use three_tsl::{BuildContext, Node, TextureKind, TextureRef, render_uniform};
 use webgpu::*;
 
 const DEPTH: GpuTextureFormat = GpuTextureFormat::Depth24PlusStencil8;
@@ -135,6 +136,12 @@ pub enum Fog {
     Exponential { color: Color, density: f32 },
 }
 
+/// Something that lies over every surface, by where it is in the world, like the fog of war. It is given
+/// a colour in linear light and returns it veiled. For light that only adds to what is behind it, it is
+/// given `true` and should darken alone.
+#[derive(Clone, Copy, Debug)]
+pub struct Veil(pub fn(Node, bool) -> Node);
+
 /// What surrounds a scene.
 #[derive(Clone, Debug)]
 pub struct Environment {
@@ -145,11 +152,23 @@ pub struct Environment {
     /// What standard materials reflect, from [`Renderer::prefilter`].
     pub map: Option<Arc<EnvironmentMap>>,
     pub map_intensity: f32,
+    /// Blends everything as light and tone maps the finished picture, as three.js does. Otherwise each
+    /// material tone maps itself, which is cheaper, but glows and glass blend as they are shown.
+    pub whole: bool,
+    pub veil: Option<Veil>,
 }
 
 impl Default for Environment {
     fn default() -> Self {
-        Self { background: Color::BLACK, fog: None, exposure: 1.0, map: None, map_intensity: 1.0 }
+        Self {
+            background: Color::BLACK,
+            fog: None,
+            exposure: 1.0,
+            map: None,
+            map_intensity: 1.0,
+            whole: false,
+            veil: None,
+        }
     }
 }
 
@@ -209,13 +228,25 @@ struct View {
     exposure: f32,
 }
 
+/// What a pass draws to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Display,
+    /// To be read by shaders.
+    Linear,
+    /// Linear light, to be tone mapped.
+    Whole,
+}
+
 struct Attachments {
     size: [u32; 2],
-    linear: bool,
+    surface: Surface,
     /// The frame that last drew with them.
     used: u64,
     color: Option<GpuTextureView>,
     depth: GpuTextureView,
+    /// The picture before it is tone mapped.
+    light: Option<GpuTextureView>,
 }
 
 pub struct Renderer {
@@ -232,6 +263,7 @@ pub struct Renderer {
     layouts: HashMap<(u64, u64), u64>,
     attachments: Vec<Attachments>,
     prefilter: Option<Prefilter>,
+    tone: Option<ToneMap>,
     environment: u64,
     shadow_size: [u32; 2],
     shadow_view: GpuTextureView,
@@ -272,6 +304,7 @@ impl Renderer {
             layouts: HashMap::new(),
             attachments: Vec::new(),
             prefilter: None,
+            tone: None,
             environment: 0,
             shadow_size: [1, 1],
             shadow_view,
@@ -369,11 +402,24 @@ impl Renderer {
             }
         }
         let lit_around = environment.map.is_some();
+        let surface = match (target.linear, environment.whole) {
+            (true, _) => Surface::Linear,
+            (_, true) => Surface::Whole,
+            _ => Surface::Display,
+        };
+        let linear = surface != Surface::Display;
+        let veil = environment.veil;
 
         // Decide what to draw.
         let mut stats = FrameStats::default();
+        if surface == Surface::Whole {
+            let (device, format) = (&self.device, self.options.format);
+            if !self.tone.get_or_insert_with(|| ToneMap::new(device, format)).poll() {
+                stats.compiling += 1;
+            }
+        }
         let color_pass = |flipped| PassKind {
-            color: Some(if target.linear { LINEAR } else { self.options.format }),
+            color: Some(if linear { LINEAR } else { self.options.format }),
             depth: DEPTH,
             samples: if target.linear { 1 } else { self.options.samples },
             flipped,
@@ -408,15 +454,19 @@ impl Renderer {
                 let clip = main.projection * main.view * world.w_axis;
                 let lit = material.shading == Shading::Standard;
                 let shadows = lit && object.receive_shadow && sun.is_some();
-                want(color_pass(flipped), Around { shadows, environment: lit && lit_around }, clip.z / clip.w);
+                want(
+                    color_pass(flipped),
+                    Around { shadows, environment: lit && lit_around, veil: veil.map(|own| own.0 as usize) },
+                    clip.z / clip.w,
+                );
             }
             if object.cast_shadow && sun_frustum.as_ref().is_some_and(seen) {
-                want(shadow_pass(flipped), Around { shadows: false, environment: false }, 0.0);
+                want(shadow_pass(flipped), Around { shadows: false, environment: false, veil: None }, 0.0);
             }
         });
         let (mut opaque, mut transparent, mut casters) = (Vec::new(), Vec::new(), Vec::new());
         for (geometry, material, instances, world, order, depth, pass, around) in wanted {
-            let pipeline = self.pipeline(&geometry, &material, instances.as_ref(), pass, around, target.linear);
+            let pipeline = self.pipeline(&geometry, &material, instances.as_ref(), pass, around, veil);
             let own = &mut self.pipelines[pipeline];
             if !own.poll() {
                 stats.compiling += 1;
@@ -471,13 +521,14 @@ impl Renderer {
             stats.shadow_draws = draws;
             pass.end();
         }
-        let own = self.attach(size, target.linear);
+        let own = self.attach(size, surface);
         let attachments = &self.attachments[own];
         let encode = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(0.41666) - 0.055 } as f64;
-        let [r, g, b] = environment.background.to_array().map(|c| if target.linear { c as f64 } else { encode(c) });
+        let [r, g, b] = environment.background.to_array().map(|c| if linear { c as f64 } else { encode(c) });
+        let picture = attachments.light.as_ref().unwrap_or(target.view);
         let (view, resolve_target, store) = match &attachments.color {
-            Some(many) => (many, Some(target.view), GpuStoreOp::Discard),
-            None => (target.view, None, GpuStoreOp::Store),
+            Some(many) => (many, Some(picture), GpuStoreOp::Discard),
+            None => (picture, None, GpuStoreOp::Store),
         };
         let mut pass = encoder.begin_render_pass(&GpuRenderPassDescriptor {
             label: Some("scene"),
@@ -496,6 +547,9 @@ impl Renderer {
         });
         (stats.draws, stats.triangles) = self.draw(&mut pass, &seen, &bindable);
         pass.end();
+        if let (Some(light), Some(tone)) = (&attachments.light, &self.tone) {
+            tone.draw(&self.device, &mut encoder, light, environment.exposure, target.view);
+        }
         self.device.queue.submit([encoder.finish()]);
         self.device.tick();
         stats
@@ -578,7 +632,7 @@ impl Renderer {
         instances: Option<&Arc<Instances>>,
         pass: PassKind,
         around: Around,
-        linear: bool,
+        veil: Option<Veil>,
     ) -> usize {
         let shape = (geometry.id(), instances.map_or(0, |i| i.id()));
         let layout = *self.layouts.entry(shape).or_insert_with(|| layout_key(geometry, instances));
@@ -596,11 +650,11 @@ impl Renderer {
             attributes,
             double_sided: material.side == Side::Double,
             back_side: material.side == Side::Back,
-            render_target: linear,
+            render_target: pass.color == Some(LINEAR),
             view_position: material.view_position_node,
         };
         let program = match pass.color {
-            Some(_) => color_program(material, &self.shared, &context, around),
+            Some(_) => color_program(material, &self.shared, &context, around, veil),
             None => depth_program(material, &context),
         };
         self.pipelines.push(Pipeline::new(&self.device, program, material, geometry, instances, pass));
@@ -608,30 +662,34 @@ impl Renderer {
         self.pipelines.len() - 1
     }
 
-    fn attach(&mut self, size: [u32; 2], linear: bool) -> usize {
+    fn attach(&mut self, size: [u32; 2], surface: Surface) -> usize {
         let frame = self.frame;
         self.attachments.retain(|a| a.used + 8 > frame);
-        if let Some(at) = self.attachments.iter().position(|a| a.size == size && a.linear == linear) {
+        if let Some(at) = self.attachments.iter().position(|a| a.size == size && a.surface == surface) {
             self.attachments[at].used = frame;
             return at;
         }
-        let samples = if linear { 1 } else { self.options.samples };
-        let create = |format| {
+        let samples = if surface == Surface::Linear { 1 } else { self.options.samples };
+        let create = |format, sample_count, read| {
             let texture = self.device.create_texture(&GpuTextureDescriptor {
                 label: Some("frame"),
                 size: GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: samples,
+                sample_count,
                 dimension: GpuTextureDimension::D2,
                 format,
-                usage: GpuTextureUsage::RENDER_ATTACHMENT,
+                usage: GpuTextureUsage::RENDER_ATTACHMENT | read,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
             texture.create_view(&Default::default())
         };
-        let color = (samples > 1).then(|| create(self.options.format));
-        self.attachments.push(Attachments { size, linear, used: frame, color, depth: create(DEPTH) });
+        let none = GpuTextureUsage::empty();
+        let format = if surface == Surface::Display { self.options.format } else { LINEAR };
+        let color = (samples > 1).then(|| create(format, samples, none));
+        let light = (surface == Surface::Whole).then(|| create(LINEAR, 1, GpuTextureUsage::TEXTURE_BINDING));
+        let depth = create(DEPTH, samples, none);
+        self.attachments.push(Attachments { size, surface, used: frame, color, depth, light });
         self.attachments.len() - 1
     }
 

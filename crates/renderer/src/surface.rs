@@ -1,7 +1,7 @@
 //! What NodeMaterial and MeshStandardNodeMaterial do to build a material's shaders.
 
 use crate::{
-    Material, Shading,
+    Blending, Material, Shading, Veil,
     lighting::{LightUniforms, lit_surface},
 };
 use three_tsl::*;
@@ -63,9 +63,11 @@ fn standard(material: &Material, context: &BuildContext) {
 pub(crate) struct Around {
     pub shadows: bool,
     pub environment: bool,
+    /// Which one lies over it.
+    pub veil: Option<usize>,
 }
 
-fn color(material: &Material, shared: &Shared, context: &BuildContext, around: Around) -> Node {
+fn color(material: &Material, shared: &Shared, context: &BuildContext, around: Around, veil: Option<Veil>) -> Node {
     func(|| {
         diffuse(material, context);
         let mut light = diffuse_color().rgb();
@@ -98,6 +100,9 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, around: A
             );
             shown = mix(shown, haze, thick);
         }
+        if let Some(veil) = veil.filter(|_| material.blending != Blending::Multiply) {
+            shown = (veil.0)(shown, material.blending == Blending::Additive);
+        }
         vec4((shown, output().w()))
     })
 }
@@ -117,12 +122,18 @@ fn setup(material: &Material, context: &BuildContext) -> Option<Node> {
     }))
 }
 
-pub(crate) fn color_program(material: &Material, shared: &Shared, context: &BuildContext, around: Around) -> Program {
+pub(crate) fn color_program(
+    material: &Material,
+    shared: &Shared,
+    context: &BuildContext,
+    around: Around,
+    veil: Option<Veil>,
+) -> Program {
     Render {
         context,
         setup: setup(material, context),
         position: material.vertex_node.unwrap_or(model_view_projection()),
-        outputs: &[color(material, shared, context, around)],
+        outputs: &[color(material, shared, context, around, veil)],
         fragment: None,
     }
     .build()

@@ -1,7 +1,7 @@
 //! three.js's `WebGPURenderer` in Rust.
 //!
 //! Materials map colour to the display as they draw (ACES, then sRGB, then fog), as WebGLRenderer
-//! did, instead of in a pass over the finished frame.
+//! did, unless an [`Environment`] asks for a pass over the finished frame.
 
 mod buffers;
 mod dfg;
@@ -13,10 +13,11 @@ mod renderer;
 mod room;
 mod surface;
 mod textures;
+mod tone;
 
 pub use lighting::MAX_LIGHTS;
 pub use material::{Blending, Material, Shading, Side};
 pub use prefilter::EnvironmentMap;
-pub use renderer::{Camera, Environment, Fog, FrameStats, Mirror, Renderer, RendererOptions, Target};
+pub use renderer::{Camera, Environment, Fog, FrameStats, Mirror, Renderer, RendererOptions, Target, Veil};
 pub use room::room_environment;
 pub use textures::{Texture, TextureOptions, Wrap};

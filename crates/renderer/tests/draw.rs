@@ -311,3 +311,32 @@ fn a_room_reflected_in_metal_and_a_mirror() {
     image.save("room");
     image.compare_with_three(include_bytes!("room.png"), 0.0);
 }
+
+#[test]
+fn a_whole_picture_is_tone_mapped_like_its_parts_and_veiled() {
+    let mut stage = Stage::new();
+    let mut scene = Scene::new();
+    let plane = Arc::new(Geometry::plane(Vec2::splat(1.0), [1, 1]));
+    for (bright, x) in [(2.5, -0.7), (0.3, 0.7)] {
+        let material = Material::basic(Color::hex(0xffa040).scaled(bright));
+        scene.add(Object::mesh(plane.clone(), Arc::new(material)).at(Vec3::new(x, 0.0, 0.0)));
+    }
+    let view = camera(Vec3::Z * 3.0, Vec3::ZERO);
+    let parts = Environment { exposure: 1.05, ..Default::default() };
+    let whole = Environment { whole: true, ..parts.clone() };
+    let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+    let (a, _) = stage.draw(&mut scene, &view, &parts);
+    let (b, _) = stage.draw(&mut scene, &view, &whole);
+    for x in [-0.6, 0.6] {
+        assert!(near(a.at(x, 0.0), b.at(x, 0.0)), "{:?} {:?}", a.at(x, 0.0), b.at(x, 0.0));
+    }
+    // Dark to the left of the middle, as light over the finished picture would be.
+    let veil = Veil(|color, adds| {
+        let dark = tsl::vec3(if adds { 0.0 } else { 0.02 });
+        let lit = tsl::step(0.0, tsl::position_world().x());
+        tsl::mix(dark + color * 0.25, color, lit)
+    });
+    let (c, _) = stage.draw(&mut scene, &view, &Environment { veil: Some(veil), ..whole });
+    assert!(near(c.at(0.6, 0.0), b.at(0.6, 0.0)));
+    assert!(c.at(-0.6, 0.0)[0] < b.at(-0.6, 0.0)[0] - 30, "{:?}", c.at(-0.6, 0.0));
+}
