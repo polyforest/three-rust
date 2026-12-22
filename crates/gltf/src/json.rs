@@ -1,6 +1,6 @@
 //! The file's own description of itself.
 
-use crate::{Gltf, Node, Primitive, geometry, meshopt};
+use crate::{Alpha, Gltf, Image, Map, Material, Node, Primitive, geometry, meshopt};
 use serde::Deserialize;
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 use three_core::{Mat4, Quat, Vec3};
@@ -13,14 +13,126 @@ struct Document {
     buffer_views: Vec<View>,
     meshes: Vec<Mesh>,
     nodes: Vec<OwnNode>,
-    materials: Vec<Named>,
+    materials: Vec<OwnMaterial>,
+    textures: Vec<OwnTexture>,
+    samplers: Vec<Sampler>,
+    images: Vec<OwnImage>,
     extensions_required: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct Named {
-    #[serde(default)]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct OwnMaterial {
     name: String,
+    pbr_metallic_roughness: Roughness,
+    normal_texture: Option<Slot>,
+    emissive_texture: Option<Slot>,
+    emissive_factor: [f32; 3],
+    alpha_mode: String,
+    alpha_cutoff: Option<f32>,
+    double_sided: bool,
+    extensions: MaterialExtensions,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Roughness {
+    base_color_factor: Option<[f32; 4]>,
+    metallic_factor: Option<f32>,
+    roughness_factor: Option<f32>,
+    base_color_texture: Option<Slot>,
+    metallic_roughness_texture: Option<Slot>,
+}
+
+#[derive(Deserialize)]
+struct Slot {
+    index: usize,
+    scale: Option<f32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct MaterialExtensions {
+    #[serde(rename = "KHR_materials_emissive_strength")]
+    glow: Factors,
+    #[serde(rename = "KHR_materials_specular")]
+    specular: Factors,
+    #[serde(rename = "KHR_materials_transmission")]
+    transmission: Factors,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Factors {
+    emissive_strength: Option<f32>,
+    specular_factor: Option<f32>,
+    transmission_factor: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct OwnTexture {
+    source: Option<usize>,
+    sampler: Option<usize>,
+    #[serde(default)]
+    extensions: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Sampler {
+    wrap_s: Option<u32>,
+    wrap_t: Option<u32>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct OwnImage {
+    name: String,
+    mime_type: String,
+    buffer_view: Option<usize>,
+}
+
+impl OwnMaterial {
+    fn build(self, document: &Document) -> Read<Material> {
+        let map = |slot: &Option<Slot>| slot.as_ref().map(|own| document.map(own.index)).transpose();
+        let (own, extra) = (&self.pbr_metallic_roughness, &self.extensions);
+        let glow = extra.glow.emissive_strength.unwrap_or(1.0);
+        Ok(Material {
+            color: own.base_color_factor.unwrap_or([1.0; 4]),
+            metalness: own.metallic_factor.unwrap_or(1.0),
+            roughness: own.roughness_factor.unwrap_or(1.0),
+            emissive: self.emissive_factor.map(|v| v * glow),
+            specular: extra.specular.specular_factor.unwrap_or(1.0),
+            transmission: extra.transmission.transmission_factor.unwrap_or(0.0),
+            normal_scale: self.normal_texture.as_ref().and_then(|own| own.scale).unwrap_or(1.0),
+            alpha: match self.alpha_mode.as_str() {
+                "MASK" => Alpha::Mask(self.alpha_cutoff.unwrap_or(0.5)),
+                "BLEND" => Alpha::Blend,
+                _ => Alpha::Opaque,
+            },
+            double_sided: self.double_sided,
+            map: map(&own.base_color_texture)?,
+            normal_map: map(&self.normal_texture)?,
+            roughness_map: map(&own.metallic_roughness_texture)?,
+            emissive_map: map(&self.emissive_texture)?,
+            name: self.name,
+        })
+    }
+}
+
+impl Document {
+    fn map(&self, texture: usize) -> Read<Map> {
+        const MISSING: &str = "a picture is missing";
+        let own = self.textures.get(texture).ok_or(MISSING)?;
+        let packed = ["KHR_texture_basisu", "EXT_texture_webp"].iter().find_map(|name| own.extensions.get(*name));
+        let packed = packed.and_then(|own| own.get("source")?.as_u64()).map(|at| at as usize);
+        let image = packed.or(own.source).filter(|at| *at < self.images.len()).ok_or(MISSING)?;
+        let sampler = own.sampler.and_then(|at| self.samplers.get(at));
+        // Repeating is what the format does unless told otherwise.
+        let repeats = |wrap: Option<u32>| wrap.is_none_or(|own| own != 33071);
+        let repeats = sampler.map_or([true; 2], |own| [repeats(own.wrap_s), repeats(own.wrap_t)]);
+        Ok(Map { image, repeats })
+    }
 }
 
 #[derive(Deserialize)]
@@ -130,7 +242,7 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
         }
         at = end;
     }
-    let document: Document =
+    let mut document: Document =
         serde_json::from_slice(text.ok_or("it has no description")?).map_err(|_| "its description is damaged")?;
     const KNOWN: [&str; 5] = [
         "EXT_meshopt_compression",
@@ -149,6 +261,14 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
         primitives.collect::<Read<Vec<_>>>()
     });
     let meshes = meshes.collect::<Read<Vec<_>>>()?;
+
+    let images = document.images.iter().map(|own| {
+        let data = own.buffer_view.and_then(|at| views.get(at)).ok_or("a picture is not in the file")?;
+        Ok(Image { name: own.name.clone(), kind: own.mime_type.clone(), data: data.as_ref().into() })
+    });
+    let images = images.collect::<Read<_>>()?;
+    let materials = std::mem::take(&mut document.materials);
+    let materials = materials.into_iter().map(|own| own.build(&document)).collect::<Read<_>>()?;
 
     let count = document.nodes.len();
     let mut parents = vec![0; count];
@@ -184,11 +304,7 @@ pub fn read(glb: &[u8]) -> Read<Gltf> {
         };
         Ok(Node { name: node.name, position, rotation, scale, children: node.children, primitives })
     });
-    Ok(Gltf {
-        nodes: nodes.collect::<Read<_>>()?,
-        roots,
-        materials: document.materials.into_iter().map(|own| own.name).collect(),
-    })
+    Ok(Gltf { nodes: nodes.collect::<Read<_>>()?, roots, materials, images })
 }
 
 impl View {

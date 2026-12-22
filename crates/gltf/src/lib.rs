@@ -1,7 +1,8 @@
 //! Reads glTF binaries (`.glb`): the tree of nodes and the geometry of their meshes.
 //!
-//! Vertices come out as 32-bit floats, whatever they were packed in. Materials are left to the
-//! caller, by name. There are no skins, animations, morph targets or pictures yet.
+//! Vertices come out as 32-bit floats, whatever they were packed in. Materials are described and
+//! pictures come as they were packed: making shaders and textures of them is left to the caller.
+//! There are no skins, animations or morph targets yet.
 
 mod json;
 mod meshopt;
@@ -14,8 +15,63 @@ pub struct Gltf {
     pub nodes: Vec<Node>,
     /// The nodes that have no parent.
     pub roots: Vec<usize>,
-    /// The names of the materials.
-    pub materials: Vec<String>,
+    pub materials: Vec<Material>,
+    pub images: Vec<Image>,
+}
+
+/// How a surface looks, with the defaults of the format where the file says nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Material {
+    pub name: String,
+    /// Linear, with opacity.
+    pub color: [f32; 4],
+    pub metalness: f32,
+    pub roughness: f32,
+    /// Linear, and brighter than 1 where it glows strongly.
+    pub emissive: [f32; 3],
+    /// `specularIntensity`.
+    pub specular: f32,
+    /// How much light passes through, as through glass.
+    pub transmission: f32,
+    pub normal_scale: f32,
+    pub alpha: Alpha,
+    pub double_sided: bool,
+    pub map: Option<Map>,
+    pub normal_map: Option<Map>,
+    /// Roughness in green and metalness in blue.
+    pub roughness_map: Option<Map>,
+    pub emissive_map: Option<Map>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Alpha {
+    #[default]
+    Opaque,
+    /// What is less opaque than this isn't there.
+    Mask(f32),
+    Blend,
+}
+
+/// Which picture lies on a surface, and whether it repeats across and down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Map {
+    pub image: usize,
+    pub repeats: [bool; 2],
+}
+
+/// A picture as the file has it.
+#[derive(Clone)]
+pub struct Image {
+    pub name: String,
+    /// `image/ktx2`, `image/webp`, `image/png` or `image/jpeg`.
+    pub kind: String,
+    pub data: Arc<[u8]>,
+}
+
+impl fmt::Debug for Image {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({}, {} bytes)", self.name, self.kind, self.data.len())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -94,4 +150,54 @@ fn geometry(attributes: Vec<(&'static str, Vec<f32>, u8)>, index: Option<Vec<u32
         (name, data)
     });
     Geometry::with_attributes(attributes.collect::<Vec<_>>(), index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn glb(text: &str, binary: &[u8]) -> Vec<u8> {
+        let mut file = b"glTF\x02\0\0\0\0\0\0\0".to_vec();
+        for (kind, chunk) in [(0x4e4f_534a_u32, text.as_bytes()), (0x004e_4942, binary)] {
+            file.extend((chunk.len() as u32).to_le_bytes());
+            file.extend(kind.to_le_bytes());
+            file.extend(chunk);
+        }
+        file
+    }
+
+    #[test]
+    fn materials_have_their_pictures() {
+        let text = r#"{
+            "materials": [
+                {"name": "plain"},
+                {"name": "leaf", "alphaMode": "MASK", "doubleSided": true, "emissiveFactor": [1, 0.5, 0],
+                 "pbrMetallicRoughness": {"metallicFactor": 0, "baseColorTexture": {"index": 0}},
+                 "normalTexture": {"index": 1, "scale": 0.5},
+                 "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 3}}}
+            ],
+            "textures": [
+                {"sampler": 0, "extensions": {"KHR_texture_basisu": {"source": 1}}}, {"source": 0}
+            ],
+            "samplers": [{"wrapS": 33071}],
+            "images": [
+                {"mimeType": "image/png", "bufferView": 0}, {"mimeType": "image/ktx2", "bufferView": 1}
+            ],
+            "bufferViews": [{"byteLength": 2}, {"byteOffset": 2, "byteLength": 3}]
+        }"#;
+        let own = Gltf::read(&glb(text, b"abcde")).unwrap();
+        let [plain, leaf] = &own.materials[..] else { panic!("two materials") };
+        assert_eq!((plain.metalness, plain.roughness, plain.color, plain.alpha), (1.0, 1.0, [1.0; 4], Alpha::Opaque));
+        assert_eq!((leaf.metalness, leaf.emissive, leaf.normal_scale), (0.0, [3.0, 1.5, 0.0], 0.5));
+        assert_eq!((leaf.alpha, leaf.double_sided), (Alpha::Mask(0.5), true));
+        assert_eq!(leaf.map, Some(Map { image: 1, repeats: [false, true] }));
+        assert_eq!(leaf.normal_map, Some(Map { image: 0, repeats: [true; 2] }));
+        assert_eq!(&own.images[1].data[..], b"cde");
+    }
+
+    #[test]
+    fn a_missing_picture_is_an_error() {
+        let text = r#"{"materials": [{"normalTexture": {"index": 0}}], "textures": [{"source": 4}]}"#;
+        assert!(Gltf::read(&glb(text, b"")).is_err());
+    }
 }

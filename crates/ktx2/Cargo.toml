@@ -1,0 +1,17 @@
+[package]
+name = "three-ktx2"
+description = "Reads KTX2 pictures packed with Basis Universal into what the GPU at hand takes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+basisu = "0.1.1"
+three-renderer = { path = "../renderer" }
+webgpu = { path = "../../../webgpu-rust" }
+
+[dev-dependencies]
+three-gltf = { path = "../gltf" }
