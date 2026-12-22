@@ -1,7 +1,8 @@
 //! Vertex and index buffers, and the one buffer that holds every uniform of a frame.
 
+use crate::quick::Map;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ops::Range,
     sync::{Arc, Weak},
 };
@@ -9,7 +10,7 @@ use three_core::{Attribute, AttributeData, Geometry, Instances};
 use webgpu::*;
 
 pub(crate) struct Uploaded {
-    pub buffers: HashMap<&'static str, GpuBuffer>,
+    pub buffers: Map<&'static str, GpuBuffer>,
     pub index: Option<(GpuBuffer, GpuIndexFormat)>,
     /// Which vertices, or which indices when there are any.
     pub drawn: Range<u32>,
@@ -23,12 +24,15 @@ struct InstanceBuffers {
 
 #[derive(Default)]
 pub(crate) struct Buffers {
-    geometries: HashMap<u64, (Weak<Geometry>, Uploaded)>,
-    instances: HashMap<u64, InstanceBuffers>,
+    geometries: Map<u64, (Weak<Geometry>, Uploaded)>,
+    instances: Map<u64, InstanceBuffers>,
     /// Attributes shared between geometries are uploaded once.
-    shared: HashMap<usize, (Weak<Attribute>, GpuBuffer)>,
+    shared: Map<usize, (Weak<Attribute>, GpuBuffer)>,
     /// So are indices.
-    indices: HashMap<usize, (Weak<Vec<u32>>, GpuBuffer)>,
+    indices: Map<usize, (Weak<Vec<u32>>, GpuBuffer)>,
+    /// What changed since the last frame: all of it in a row, and where each part goes.
+    changed: Vec<u8>,
+    parts: Vec<(GpuBuffer, Range<u64>)>,
 }
 
 fn bytes(attribute: &Attribute) -> Vec<u8> {
@@ -67,19 +71,28 @@ pub(crate) fn format(attribute: &Attribute) -> (GpuVertexFormat, u64) {
 
 /// Everything about each copy, one copy after another. WebGPU only promises eight vertex buffers, which a model
 /// and its copies would exceed with a buffer for each attribute.
-fn interleaved(attributes: &BTreeMap<&'static str, Attribute>) -> Vec<u8> {
-    let stride: u64 = attributes.values().map(|own| format(own).1).sum();
+fn interleave(attributes: &BTreeMap<&'static str, Attribute>, into: &mut Vec<u8>) {
+    let stride = attributes.values().map(|own| format(own).1).sum::<u64>() as usize;
     let count = attributes.values().map(Attribute::count).min().unwrap_or(0);
-    let mut data = vec![0; stride as usize * count];
+    let start = into.len();
+    into.resize(start + stride * count, 0);
+    let data = &mut into[start..];
     let mut offset = 0;
     for own in attributes.values() {
         let size = format(own).1 as usize;
-        for (copy, value) in data.chunks_exact_mut(stride as usize).zip(bytes(own).chunks_exact(size)) {
-            copy[offset..offset + size].copy_from_slice(value);
+        if let AttributeData::F32(values) = &own.data {
+            for (copy, value) in data.chunks_exact_mut(stride).zip(values.chunks_exact(own.size.into())) {
+                for (to, v) in copy[offset..offset + size].as_chunks_mut::<4>().0.iter_mut().zip(value) {
+                    *to = v.to_ne_bytes();
+                }
+            }
+        } else {
+            for (copy, value) in data.chunks_exact_mut(stride).zip(bytes(own).chunks_exact(size)) {
+                copy[offset..offset + size].copy_from_slice(value);
+            }
         }
         offset += size;
     }
-    data
 }
 
 fn create(device: &GpuDevice, label: &str, data: &[u8], usage: GpuBufferUsage) -> GpuBuffer {
@@ -108,7 +121,7 @@ impl Buffers {
         if self.geometries.contains_key(&geometry.id()) {
             return;
         }
-        let mut buffers = HashMap::new();
+        let mut buffers = Map::default();
         for (name, attribute) in geometry.attributes() {
             let key = Arc::as_ptr(attribute) as usize;
             let known = self.shared.get(&key).filter(|(owner, _)| owner.strong_count() > 0);
@@ -153,12 +166,36 @@ impl Buffers {
                 return;
             }
             own.version = version;
-            let data = interleaved(attributes);
+            let start = self.changed.len();
+            interleave(attributes, &mut self.changed);
             match &own.buffer {
-                Some(buffer) if buffer.size() >= data.len() as u64 => write(device, buffer, &data),
-                _ => own.buffer = Some(create(device, "copies", &data, GpuBufferUsage::VERTEX)),
+                Some(buffer) if buffer.size() >= (self.changed.len() - start) as u64 => {
+                    self.parts.push((buffer.clone(), start as u64..self.changed.len() as u64));
+                }
+                _ => {
+                    own.buffer = Some(create(device, "copies", &self.changed[start..], GpuBufferUsage::VERTEX));
+                    self.changed.truncate(start);
+                }
             }
         });
+    }
+    /// Sends what changed. A write for each part would make the driver allocate as many buffers.
+    pub fn send(&mut self, device: &GpuDevice, encoder: &mut GpuCommandEncoder) {
+        if self.parts.is_empty() {
+            return;
+        }
+        let whole = device.create_buffer(&GpuBufferDescriptor {
+            label: Some("what changed"),
+            size: self.changed.len() as u64,
+            usage: GpuBufferUsage::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        whole.get_mapped_range_mut(..).expect("it was made mapped").copy_from_slice(&self.changed);
+        whole.unmap();
+        for (buffer, part) in self.parts.drain(..) {
+            encoder.copy_buffer_to_buffer(&whole, part.start, &buffer, 0, part.end - part.start);
+        }
+        self.changed.clear();
     }
 
     pub fn geometry(&self, id: u64) -> &Uploaded {

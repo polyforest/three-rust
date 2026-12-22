@@ -1,4 +1,4 @@
-use crate::{Color, Geometry, Instances, Projection};
+use crate::{Color, Geometry, Instances, Projection, Shown};
 use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 
@@ -69,6 +69,9 @@ pub struct Object<M> {
     /// Copies of the mesh, which are culled together.
     pub instances: Option<Arc<Instances>>,
     pub light: Option<Light>,
+    /// `occlusionTest`: has the GPU count how much of it shows. That is worth it for something large that takes a lot
+    /// of work before it is drawn.
+    pub occlusion_test: Option<Arc<Shown>>,
 }
 
 impl<M> Default for Object<M> {
@@ -86,6 +89,7 @@ impl<M> Default for Object<M> {
             mesh: None,
             instances: None,
             light: None,
+            occlusion_test: None,
         }
     }
 }
@@ -237,6 +241,14 @@ impl<M> Scene<M> {
             matrix = entry.object.matrix() * matrix;
         }
         Some(matrix)
+    }
+
+    /// Everything in the scene, also what is hidden, in no particular order.
+    pub fn ids(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        let own = |(slot, own): (usize, &Slot<M>)| {
+            own.entry.as_ref().map(|_| ObjectId { slot: slot as u32, generation: own.generation })
+        };
+        self.slots.iter().enumerate().filter_map(own)
     }
 
     /// Those directly under an object.

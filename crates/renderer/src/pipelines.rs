@@ -113,6 +113,13 @@ impl Pipeline {
         instances: Option<&Arc<Instances>>,
         pass: PassKind,
     ) -> Self {
+        log::debug!(
+            "a new shader for {:?}: {} vertices, {} textures, {:?}",
+            pass,
+            geometry.vertex_count(),
+            program.bindings.len(),
+            geometry.attributes().map(|own| own.0).collect::<Vec<_>>()
+        );
         let block = |size: u32, visibility| {
             let entry = GpuBindGroupLayoutEntry {
                 binding: 0,

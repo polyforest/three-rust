@@ -1,5 +1,5 @@
+use crate::quick::Map;
 use std::{
-    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         OnceLock, RwLock,
@@ -85,7 +85,7 @@ pub struct Material {
     /// `polygonOffsetFactor` and `polygonOffsetUnits`: below 0 brings it closer in depth.
     pub depth_offset: (f32, i32),
     look: OnceLock<u64>,
-    values: RwLock<HashMap<&'static str, [f32; 4]>>,
+    values: RwLock<Map<&'static str, [f32; 4]>>,
 }
 
 /// What an `output_node` has to work with: the light that would have left the surface.
@@ -111,7 +111,7 @@ impl Clone for Material {
 
 impl Default for Material {
     fn default() -> Self {
-        let values = HashMap::from([
+        let values = Map::from_iter([
             ("color", [1.0; 4]),
             ("opacity", [1.0; 4]),
             ("roughness", [1.0; 4]),

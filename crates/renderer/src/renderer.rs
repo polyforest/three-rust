@@ -5,17 +5,19 @@ use crate::{
     dfg::DFG,
     lighting::LightUniforms,
     material::Shading,
+    occlusion::{Counts, MOST},
     pipelines::{Block, Known, PassKind, Pipeline, Source, Stream},
     prefilter::{EnvironmentMap, FORMAT as LINEAR, Prefilter},
+    quick::Map,
     surface::{Around, Shared, color_program, depth_program},
     textures::{Storage, Textures, shadow_map},
     tone::ToneMap,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     sync::{Arc, Weak},
 };
-use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Vec3, Vec4};
+use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Shown, Vec3, Vec4};
 use three_tsl::{BuildContext, Node, StorageRef, TextureKind, TextureRef, render_uniform};
 use webgpu::*;
 
@@ -252,6 +254,9 @@ struct Item {
     world: Mat4,
     order: i32,
     depth: f32,
+    /// How far off it is, in steps of twice as far.
+    band: i32,
+    counted: Option<Arc<Shown>>,
 }
 
 struct Draw {
@@ -259,6 +264,8 @@ struct Draw {
     geometry: u64,
     instances: Option<(u64, u32)>,
     offsets: [u32; 2],
+    /// Which count of what shows it is.
+    count: Option<u32>,
 }
 
 struct View {
@@ -303,15 +310,16 @@ pub struct Renderer {
     textures: Textures,
     uniforms: UniformArena,
     pipelines: Vec<Pipeline>,
-    keys: HashMap<PipelineKey, usize>,
+    keys: Map<PipelineKey, usize>,
     /// The look of each material that has drawn.
-    materials: HashMap<u64, (u64, Weak<Material>)>,
-    layouts: HashMap<(u64, u64), u64>,
+    materials: Map<u64, (u64, Weak<Material>)>,
+    layouts: Map<(u64, u64), u64>,
     attachments: Vec<Attachments>,
     prefilter: Option<Prefilter>,
     tone: Option<ToneMap>,
     /// By how many samples there are.
-    depths: HashMap<u32, Copier>,
+    depths: Map<u32, Copier>,
+    counts: Counts,
     half: Option<Copier>,
     /// Whose copies the materials read: their size, and what they are of.
     behind: Option<([u32; 2], Surface)>,
@@ -350,13 +358,14 @@ impl Renderer {
             textures,
             uniforms: UniformArena::new(device),
             pipelines: Vec::new(),
-            keys: HashMap::new(),
-            materials: HashMap::new(),
-            layouts: HashMap::new(),
+            keys: Map::default(),
+            materials: Map::default(),
+            layouts: Map::default(),
             attachments: Vec::new(),
             prefilter: None,
             tone: None,
-            depths: HashMap::new(),
+            depths: Map::default(),
+            counts: Counts::default(),
             half: None,
             behind: None,
             environment: 0,
@@ -414,6 +423,7 @@ impl Renderer {
         if self.frame.is_multiple_of(256) {
             self.sweep();
         }
+        self.counts.poll();
         scene.update_world();
         let size = [target.width.max(1), target.height.max(1)];
         let view_matrix = camera.world.inverse();
@@ -499,18 +509,19 @@ impl Renderer {
             let seen =
                 |frustum: &Frustum| !object.frustum_culled || bounds.is_none_or(|bounds| frustum.sees(bounds, world));
             let flipped = Mat3::from_mat4(*world).determinant() < 0.0;
-            let mut want = |pass, around, depth| {
-                let instances = object.instances.clone();
-                wanted.push((
-                    geometry.clone(),
-                    material.clone(),
-                    instances,
-                    *world,
-                    object.render_order,
+            let mut want = |pass, around, [depth, far]: [f32; 2]| {
+                let item = Item {
+                    pipeline: usize::MAX,
+                    material: material.clone(),
+                    geometry: geometry.id(),
+                    instances: object.instances.clone(),
+                    world: *world,
+                    order: object.render_order,
                     depth,
-                    pass,
-                    around,
-                ));
+                    band: far.max(1e-3).log2() as i32,
+                    counted: object.occlusion_test.clone(),
+                };
+                wanted.push((geometry.clone(), item, pass, around));
             };
             if !object.shadow_only && seen(&frustum) {
                 let clip = main.projection * main.view * world.w_axis;
@@ -519,16 +530,16 @@ impl Renderer {
                 want(
                     color_pass(flipped),
                     Around { shadows, environment: lit && lit_around, veil: veil.map(|own| own.0 as usize) },
-                    clip.z / clip.w,
+                    [clip.z / clip.w, clip.w],
                 );
             }
             if object.cast_shadow && !environment.hold_shadows && sun_frustum.as_ref().is_some_and(seen) {
-                want(shadow_pass(flipped), Around { shadows: false, environment: false, veil: None }, 0.0);
+                want(shadow_pass(flipped), Around { shadows: false, environment: false, veil: None }, [0.0; 2]);
             }
         });
         let (mut opaque, mut transparent, mut casters) = (Vec::new(), Vec::new(), Vec::new());
-        for (geometry, material, instances, world, order, depth, pass, around) in wanted {
-            let pipeline = self.pipeline(&geometry, &material, instances.as_ref(), pass, around, veil);
+        for (geometry, item, pass, around) in wanted {
+            let pipeline = self.pipeline(&geometry, &item.material, item.instances.as_ref(), pass, around, veil);
             let own = &mut self.pipelines[pipeline];
             if !own.poll() {
                 stats.compiling += 1;
@@ -538,18 +549,18 @@ impl Renderer {
                 continue;
             }
             self.buffers.upload(&self.device, &geometry);
-            if let Some(instances) = &instances {
+            if let Some(instances) = &item.instances {
                 self.buffers.upload_instances(&self.device, instances);
             }
-            let list = match (pass.color, material.transparent) {
+            let list = match (pass.color, item.material.transparent) {
                 (None, _) => &mut casters,
                 (_, false) => &mut opaque,
                 (_, true) => &mut transparent,
             };
-            list.push(Item { pipeline, material, geometry: geometry.id(), instances, world, order, depth });
+            list.push(Item { pipeline, ..item });
         }
-        // Near to far hides pixels early; far to near blends right.
-        opaque.sort_by(|a, b| a.order.cmp(&b.order).then(a.depth.total_cmp(&b.depth)));
+        // Near to far hides pixels early, and one pipeline after another saves the CPU time. Far to near blends right.
+        opaque.sort_by_key(|own| (own.order, own.band, own.pipeline, own.geometry));
         transparent.sort_by(|a, b| a.order.cmp(&b.order).then(b.depth.total_cmp(&a.depth)));
         casters.sort_by_key(|item| (item.pipeline, item.geometry));
 
@@ -557,7 +568,17 @@ impl Renderer {
         self.uniforms.begin();
         let cast = sun.as_ref().filter(|_| !environment.hold_shadows).map(|sun| self.prepare(&casters, sun));
         opaque.append(&mut transparent);
-        let seen = self.prepare(&opaque, &main);
+        let mut seen = self.prepare(&opaque, &main);
+        let mut counted = Vec::new();
+        // What a mirror shows, or anything else that shaders read, is no picture.
+        for (own, draw) in opaque.iter().zip(&mut seen).filter(|_| !target.linear) {
+            if let Some(own) = own.counted.as_ref().filter(|_| counted.len() < MOST) {
+                draw.count = Some(counted.len() as u32);
+                counted.push(own.clone());
+            }
+        }
+        let samples = size[0] as f32 * size[1] as f32 * self.options.samples as f32;
+        let count = self.counts.start(&self.device, counted, samples);
         self.uniforms.upload(&self.device);
         let own = self.attach(size, surface);
         // Everything before the first that shows what is behind it is drawn, and copied, on its own.
@@ -578,16 +599,14 @@ impl Renderer {
                 self.textures.bind(viewport_depth_texture(), behind.depth.clone());
             }
         }
-        let mut bindable = HashSet::new();
+        let mut bindable = vec![None; self.pipelines.len()];
         for draw in cast.iter().flatten().chain(&seen) {
-            if !bindable.contains(&draw.pipeline)
-                && self.pipelines[draw.pipeline].bind(&self.device, &self.uniforms, &self.textures)
-            {
-                bindable.insert(draw.pipeline);
-            }
+            let own = &mut self.pipelines[draw.pipeline];
+            bindable[draw.pipeline].get_or_insert_with(|| own.bind(&self.device, &self.uniforms, &self.textures));
         }
 
         let mut encoder = self.device.create_command_encoder(Some("frame"));
+        self.buffers.send(&self.device, &mut encoder);
         if let Some(cast) = &cast {
             let mut pass = encoder.begin_render_pass(&GpuRenderPassDescriptor {
                 label: Some("shadows"),
@@ -598,7 +617,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            let (draws, _) = self.draw(&mut pass, cast, &bindable);
+            let (draws, _) = self.draw(&mut pass, cast, &bindable, false);
             stats.shadow_draws = draws;
             pass.end();
         }
@@ -637,9 +656,10 @@ impl Renderer {
                         store,
                     }),
                 }),
+                occlusion_query_set: count.map(|own| self.counts.set(own)),
                 ..Default::default()
             });
-            let (draws, triangles) = self.draw(&mut pass, draws, &bindable);
+            let (draws, triangles) = self.draw(&mut pass, draws, &bindable, count.is_some());
             stats.draws += draws;
             stats.triangles += triangles;
             pass.end();
@@ -660,16 +680,29 @@ impl Renderer {
         if let (Some(light), Some(tone)) = (&attachments.light, &self.tone) {
             tone.draw(&self.device, &mut encoder, light, environment.exposure, target.view);
         }
+        if let Some(own) = count {
+            self.counts.resolve(own, &mut encoder);
+        }
         self.device.queue.submit([encoder.finish()]);
+        if let Some(own) = count {
+            self.counts.read(own, &self.device);
+        }
         self.device.tick();
         stats
     }
 
-    fn draw(&self, pass: &mut GpuRenderPassEncoder, draws: &[Draw], bindable: &HashSet<usize>) -> (u32, u64) {
+    /// `counts` is whether this pass can count what shows.
+    fn draw(
+        &self,
+        pass: &mut GpuRenderPassEncoder,
+        draws: &[Draw],
+        bindable: &[Option<bool>],
+        counts: bool,
+    ) -> (u32, u64) {
         let (mut count, mut triangles) = (0, 0);
         let (mut pipeline_now, mut geometry_now) = (usize::MAX, None);
         for draw in draws {
-            if !bindable.contains(&draw.pipeline) {
+            if bindable[draw.pipeline] != Some(true) {
                 continue;
             }
             let pipeline = &self.pipelines[draw.pipeline];
@@ -705,9 +738,16 @@ impl Renderer {
             }
             let copies = draw.instances.map_or(1, |(_, count)| count);
             let drawn = &geometry.drawn;
+            let count_it = draw.count.filter(|_| counts);
+            if let Some(own) = count_it {
+                pass.begin_occlusion_query(own);
+            }
             match geometry.index {
                 Some(_) => pass.draw_indexed(drawn.len() as u32, copies, drawn.start, 0, 0),
                 None => pass.draw(drawn.len() as u32, copies, drawn.start, 0),
+            }
+            if count_it.is_some() {
+                pass.end_occlusion_query();
             }
             count += 1;
             triangles += drawn.len() as u64 / 3 * copies as u64;
@@ -717,7 +757,7 @@ impl Renderer {
 
     /// Writes the uniforms of a pass's draws.
     fn prepare(&mut self, items: &[Item], view: &View) -> Vec<Draw> {
-        let mut blocks = HashMap::new();
+        let mut blocks = Map::default();
         items
             .iter()
             .map(|item| {
@@ -731,6 +771,7 @@ impl Renderer {
                     geometry: item.geometry,
                     instances: item.instances.as_ref().map(|i| (i.id(), i.count())),
                     offsets: [render, object],
+                    count: None,
                 }
             })
             .collect()

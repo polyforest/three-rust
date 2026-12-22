@@ -1,7 +1,5 @@
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-};
+use crate::quick::Map;
+use std::sync::{LazyLock, Mutex};
 use three_tsl::{StorageRef, TextureKind, TextureRef, Ty};
 use webgpu::*;
 
@@ -323,8 +321,8 @@ impl Storage {
 /// Which texture each [`TextureRef`] stands for, and which buffer each [`StorageRef`].
 #[derive(Default)]
 pub(crate) struct Textures {
-    bound: HashMap<u32, Texture>,
-    storage: HashMap<u32, GpuBuffer>,
+    bound: Map<u32, Texture>,
+    storage: Map<u32, GpuBuffer>,
     /// Moves when a binding does, so bind groups follow.
     pub generation: u64,
     warned: Mutex<bool>,
