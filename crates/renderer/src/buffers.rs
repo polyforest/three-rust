@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    ops::Range,
     sync::{Arc, Weak},
 };
 use three_core::{Attribute, AttributeData, Geometry, Instances};
@@ -10,8 +11,8 @@ use webgpu::*;
 pub(crate) struct Uploaded {
     pub buffers: HashMap<&'static str, GpuBuffer>,
     pub index: Option<(GpuBuffer, GpuIndexFormat)>,
-    /// Vertices, or indices when there are any.
-    pub count: u32,
+    /// Which vertices, or which indices when there are any.
+    pub drawn: Range<u32>,
 }
 
 struct InstanceBuffers {
@@ -26,6 +27,8 @@ pub(crate) struct Buffers {
     instances: HashMap<u64, InstanceBuffers>,
     /// Attributes shared between geometries are uploaded once.
     shared: HashMap<usize, (Weak<Attribute>, GpuBuffer)>,
+    /// So are indices.
+    indices: HashMap<usize, (Weak<Vec<u32>>, GpuBuffer)>,
 }
 
 fn bytes(attribute: &Attribute) -> Vec<u8> {
@@ -121,16 +124,22 @@ impl Buffers {
         }
         let index = geometry.index().map(|index| {
             // Half the memory where it fits. (65535 restarts strips.)
-            if geometry.vertex_count() < 65535 {
-                let small: Vec<u8> = index.iter().flat_map(|i| (*i as u16).to_ne_bytes()).collect();
-                (create(device, "index", &small, GpuBufferUsage::INDEX), GpuIndexFormat::Uint16)
-            } else {
-                let large: Vec<u8> = index.iter().flat_map(|i| i.to_ne_bytes()).collect();
-                (create(device, "index", &large, GpuBufferUsage::INDEX), GpuIndexFormat::Uint32)
+            let small = geometry.vertex_count() < 65535;
+            let format = if small { GpuIndexFormat::Uint16 } else { GpuIndexFormat::Uint32 };
+            let key = Arc::as_ptr(index) as usize;
+            if let Some((_, buffer)) = self.indices.get(&key).filter(|(owner, _)| owner.strong_count() > 0) {
+                return (buffer.clone(), format);
             }
+            let data: Vec<u8> = match small {
+                true => index.iter().flat_map(|i| (*i as u16).to_ne_bytes()).collect(),
+                false => index.iter().flat_map(|i| i.to_ne_bytes()).collect(),
+            };
+            let buffer = create(device, "index", &data, GpuBufferUsage::INDEX);
+            self.indices.insert(key, (Arc::downgrade(index), buffer.clone()));
+            (buffer, format)
         });
-        let count = geometry.index().map_or(geometry.vertex_count(), |i| i.len()) as u32;
-        self.geometries.insert(geometry.id(), (Arc::downgrade(geometry), Uploaded { buffers, index, count }));
+        let drawn = geometry.drawn().unwrap_or(0..geometry.vertex_count() as u32);
+        self.geometries.insert(geometry.id(), (Arc::downgrade(geometry), Uploaded { buffers, index, drawn }));
     }
 
     pub fn upload_instances(&mut self, device: &GpuDevice, instances: &Arc<Instances>) {
@@ -164,6 +173,7 @@ impl Buffers {
         self.geometries.retain(|_, (owner, _)| owner.strong_count() > 0);
         self.instances.retain(|_, own| own.owner.strong_count() > 0);
         self.shared.retain(|_, (owner, _)| owner.strong_count() > 0);
+        self.indices.retain(|_, (owner, _)| owner.strong_count() > 0);
     }
 }
 

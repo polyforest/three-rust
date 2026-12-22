@@ -582,14 +582,14 @@ impl Geometry {
             let normal = (c - b).cross(a - b);
             own.into_iter().for_each(|i| sums[i] += normal);
         };
-        match self.index() {
+        match self.own_index() {
             Some(index) => index.as_chunks::<3>().0.iter().for_each(|own| add(own.map(|i| i as usize))),
             None => (0..points.len() / 3).for_each(|i| add([i * 3, i * 3 + 1, i * 3 + 2])),
         }
         let normal = sums.iter().flat_map(|own| own.normalize_or_zero().as_vec3().to_array()).collect();
         let kept = self.attributes().filter(|(name, _)| *name != "normal").map(|(name, own)| (name, (**own).clone()));
         let attributes = kept.chain([("normal", Attribute::new(AttributeData::F32(normal), 3))]);
-        Self::with_attributes(attributes.collect::<Vec<_>>(), self.index().map(|i| (**i).clone()))
+        Self::with_attributes(attributes.collect::<Vec<_>>(), self.own_index().map(<[u32]>::to_vec))
     }
 
     /// `mergeVertices` of the positions alone: corners in one place become one. It has no other attributes.
@@ -606,7 +606,7 @@ impl Geometry {
                 position.len() as u32 / 3 - 1
             }));
         };
-        match self.index() {
+        match self.own_index() {
             Some(own) => own.iter().for_each(|i| add(&all[*i as usize])),
             None => all.iter().for_each(add),
         }
@@ -615,7 +615,7 @@ impl Geometry {
 
     /// `toNonIndexed`: triangles that share no corners.
     pub fn loose(&self) -> Self {
-        let Some(index) = self.index() else { return self.clone() };
+        let Some(index) = self.own_index() else { return self.clone() };
         fn pick<T: Copy>(data: &[T], size: usize, index: &[u32]) -> Vec<T> {
             index.iter().flat_map(|i| &data[*i as usize * size..][..size]).copied().collect()
         }
@@ -640,7 +640,7 @@ impl Geometry {
         let kept = self.attributes().filter(|(name, _)| !matches!(*name, "uv" | "color"));
         let attributes = kept.map(|(name, own)| (name, (**own).clone()));
         let attributes = attributes.chain([("color", Attribute::new(colors, 4))]);
-        Self::with_attributes(attributes.collect::<Vec<_>>(), self.index().map(|i| (**i).clone()))
+        Self::with_attributes(attributes.collect::<Vec<_>>(), self.own_index().map(<[u32]>::to_vec))
     }
 
     /// `applyMatrix4`, for positions and normals of 32-bit floats.
@@ -656,7 +656,7 @@ impl Geometry {
             let data = data.as_chunks::<3>().0.iter().flat_map(|v| change(Vec3::from(*v)).to_array()).collect();
             (name, Attribute::new(AttributeData::F32(data), 3))
         });
-        Self::with_attributes(attributes.collect::<Vec<_>>(), self.index().map(|i| (**i).clone()))
+        Self::with_attributes(attributes.collect::<Vec<_>>(), self.own_index().map(<[u32]>::to_vec))
     }
 
     /// `mergeGeometries`: one shape of several with the same attributes, of 32-bit floats.
@@ -679,7 +679,7 @@ impl Geometry {
         let mut start = 0;
         for part in parts {
             let count = part.vertex_count() as u32;
-            match part.index() {
+            match part.own_index() {
                 Some(own) => index.extend(own.iter().map(|i| i + start)),
                 None => index.extend(start..start + count),
             }

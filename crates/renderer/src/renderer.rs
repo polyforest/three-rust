@@ -704,12 +704,13 @@ impl Renderer {
                 }
             }
             let copies = draw.instances.map_or(1, |(_, count)| count);
+            let drawn = &geometry.drawn;
             match geometry.index {
-                Some(_) => pass.draw_indexed(geometry.count, copies, 0, 0, 0),
-                None => pass.draw(geometry.count, copies, 0, 0),
+                Some(_) => pass.draw_indexed(drawn.len() as u32, copies, drawn.start, 0, 0),
+                None => pass.draw(drawn.len() as u32, copies, drawn.start, 0),
             }
             count += 1;
-            triangles += geometry.count as u64 / 3 * copies as u64;
+            triangles += drawn.len() as u64 / 3 * copies as u64;
         }
         (count, triangles)
     }

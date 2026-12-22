@@ -57,7 +57,7 @@ impl Geometry {
     }
 
     fn corners(&self, count: usize) -> impl Iterator<Item = [usize; 3]> {
-        let index = self.index().map(|own| own.as_slice());
+        let index = self.own_index();
         let corners = index.map_or(count, <[u32]>::len) / 3;
         (0..corners).map(move |i| [0, 1, 2].map(|k| index.map_or(i * 3 + k, |own| own[i * 3 + k] as usize)))
     }

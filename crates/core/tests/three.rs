@@ -223,3 +223,21 @@ fn an_object_stays_put_as_it_changes_hands() {
     scene.remove(parent);
     assert!(scene.get(child).is_some());
 }
+
+#[test]
+fn a_part_shares_all_but_its_bounds() {
+    let whole = Geometry::new(
+        vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 9.0, 9.0, 9.0],
+        vec![],
+        vec![],
+        Some(vec![0, 1, 2, 1, 3, 2]),
+    );
+    let part = whole.part(0..3);
+    assert_ne!(part.id(), whole.id());
+    assert!(std::sync::Arc::ptr_eq(part.index().unwrap(), whole.index().unwrap()));
+    assert_eq!((part.drawn(), whole.drawn()), (Some(0..3), Some(0..6)));
+    assert_eq!(part.bounds().unwrap().max, Vec3::new(1.0, 1.0, 0.0));
+    assert_eq!(whole.bounds().unwrap().max, Vec3::splat(9.0));
+    // What is made of it is of its own triangles alone.
+    assert_eq!(Geometry::merged(&[part]).index().unwrap().len(), 3);
+}
