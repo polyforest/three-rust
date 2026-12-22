@@ -9,6 +9,7 @@ all of three.js. Based on three.js r186 (MIT, see `LICENSE`).
 | `three-tsl`   | The shading language: node graphs that compile to WGSL        |
 | `three-core`  | Scene graph, cameras, geometry, lights                        |
 | `three-renderer` | Materials, lighting, shadows and drawing                   |
+| `three-gltf`    | glTF binaries: nodes and geometry, unpacked from meshopt       |
 
 Expects `webgpu-rust` checked out next to this repository.
 

@@ -833,6 +833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "three-gltf"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "three-core",
+]
+
+[[package]]
 name = "three-renderer"
 version = "0.1.0"
 dependencies = [
