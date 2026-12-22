@@ -101,7 +101,7 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, around: A
             shown = mix(shown, haze, thick);
         }
         if let Some(veil) = veil.filter(|_| material.blending != Blending::Multiply) {
-            shown = (veil.0)(shown, material.blending == Blending::Additive);
+            shown = (veil.0)(shown, matches!(material.blending, Blending::Additive | Blending::Premultiplied));
         }
         vec4((shown, output().w()))
     })
@@ -134,6 +134,7 @@ pub(crate) fn color_program(
         setup: setup(material, context),
         position: material.vertex_node.unwrap_or(model_view_projection()),
         outputs: &[color(material, shared, context, around, veil)],
+        depth: material.depth_node,
         fragment: None,
     }
     .build()
@@ -147,6 +148,7 @@ pub(crate) fn depth_program(material: &Material, context: &BuildContext) -> Prog
         setup: setup(material, context),
         position: model_view_projection(),
         outputs: &[],
+        depth: None,
         fragment: cut.then(|| steps(|| diffuse(material, context))),
     }
     .build()

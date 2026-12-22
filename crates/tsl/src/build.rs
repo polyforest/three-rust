@@ -29,6 +29,8 @@ pub struct Render<'a> {
     pub position: Node,
     /// What the fragment writes to each target. Empty for depth alone.
     pub outputs: &'a [Node],
+    /// The depth the fragment writes, if not its own.
+    pub depth: Option<Node>,
     /// Statements for the fragment without colour, such as a discard in a shadow map.
     pub fragment: Option<Node>,
 }
@@ -148,17 +150,20 @@ impl Compute<'_> {
 impl Render<'_> {
     pub fn build(&self) -> Program {
         let mut b = Builder::new(self.context, Stage::Fragment);
-        for node in self.outputs.iter().chain(&self.fragment).chain(&self.setup).chain([&self.position]) {
+        for node in
+            self.outputs.iter().chain(&self.depth).chain(&self.fragment).chain(&self.setup).chain([&self.position])
+        {
             b.count(*node);
         }
-        let has_fragment = !self.outputs.is_empty() || self.fragment.is_some();
+        let has_fragment = !self.outputs.is_empty() || self.depth.is_some() || self.fragment.is_some();
         // The fragment first: it decides what the vertex stage must pass on.
         let fragment = has_fragment.then(|| {
             b.stage(Stage::Fragment, |b| {
                 if let Some(steps) = self.fragment {
                     b.expr(steps);
                 }
-                let values: Vec<_> = self.outputs.iter().map(|o| b.expr(o.convert(Ty::VEC4))).collect();
+                let mut values: Vec<_> = self.outputs.iter().map(|o| b.expr(o.convert(Ty::VEC4))).collect();
+                values.extend(self.depth.map(|depth| b.expr(depth.convert(Ty::FLOAT))));
                 if !values.is_empty() {
                     b.line(format!("return Targets({});", values.join(", ")));
                 }
@@ -189,10 +194,13 @@ impl Render<'_> {
         writeln!(code, "@vertex\nfn vs({}) -> Varyings {{\n{vertex}}}", inputs.join(", ")).unwrap();
         if let Some(fragment) = fragment {
             let mut result = "";
-            if !self.outputs.is_empty() {
+            if !self.outputs.is_empty() || self.depth.is_some() {
                 code.push_str("struct Targets {\n");
                 for i in 0..self.outputs.len() {
                     writeln!(code, "  @location({i}) t{i}: vec4<f32>,").unwrap();
+                }
+                if self.depth.is_some() {
+                    code.push_str("  @builtin(frag_depth) depth: f32,\n");
                 }
                 code.push_str("}\n");
                 result = "-> Targets ";

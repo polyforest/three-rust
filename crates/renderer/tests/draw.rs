@@ -340,3 +340,25 @@ fn a_whole_picture_is_tone_mapped_like_its_parts_and_veiled() {
     assert!(near(c.at(0.6, 0.0), b.at(0.6, 0.0)));
     assert!(c.at(-0.6, 0.0)[0] < b.at(-0.6, 0.0)[0] - 30, "{:?}", c.at(-0.6, 0.0));
 }
+
+#[test]
+fn a_fragment_can_choose_its_depth_and_carry_its_own_opacity() {
+    let mut stage = Stage::new();
+    let camera = camera(Vec3::Z * 3.0, Vec3::ZERO);
+    let square = Arc::new(Geometry::plane(Vec2::splat(4.0), [1, 1]));
+    let mut scene = Scene::new();
+    let plain = Material::basic(Color::hex(0xffffff)).with(|m| m.tone_mapped = false);
+    scene.add(Object::mesh(square.clone(), Arc::new(plain)));
+    // Behind the white square, but it says that its right half is in front of it.
+    let glow = Material::basic(Color::WHITE).with(|m| {
+        (m.transparent, m.depth_write, m.tone_mapped, m.encoded) = (true, false, false, true);
+        m.blending = Blending::Premultiplied;
+        m.color_node = Some(tsl::vec4([0.2, 0.0, 0.0, 0.5]));
+        m.depth_node = Some(tsl::select(tsl::position_world().x().greater_than(0), 0.0, 1.0));
+    });
+    scene.add(Object::mesh(square, Arc::new(glow)).at(Vec3::Z * -1.0));
+    let (image, _) = stage.draw(&mut scene, &camera, &Environment::default());
+    let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
+    assert!(near(image.at(-0.5, 0.0), [255; 3]), "{:?}", image.at(-0.5, 0.0));
+    assert!(near(image.at(0.5, 0.0), [179, 128, 128]), "{:?}", image.at(0.5, 0.0));
+}

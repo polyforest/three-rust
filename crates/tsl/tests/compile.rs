@@ -17,6 +17,7 @@ fn draw(color: Node) -> Program {
         setup: None,
         position: model_view_projection(),
         outputs: &[color],
+        depth: None,
         fragment: None,
     }
     .build();
@@ -104,6 +105,7 @@ fn instances_and_normals() {
     let tangents = TextureRef::new(TextureKind::D2);
     let context = BuildContext { double_sided: true, ..Default::default() };
     let program = Render {
+        depth: None,
         context: &context,
         setup: Some(place),
         position: model_view_projection(),
@@ -136,6 +138,7 @@ fn shadow_maps_and_array_textures() {
         setup: None,
         position: model_view_projection(),
         outputs: &[],
+        depth: None,
         fragment: Some(holes),
     }
     .build();

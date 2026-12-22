@@ -318,6 +318,9 @@ fn blending(kind: Blending) -> GpuBlendState {
     match kind {
         Blending::Normal => GpuBlendState { color: add(SrcAlpha, OneMinusSrcAlpha), alpha: add(One, OneMinusSrcAlpha) },
         Blending::Additive => GpuBlendState { color: add(SrcAlpha, One), alpha: add(One, One) },
+        Blending::Premultiplied => {
+            GpuBlendState { color: add(One, OneMinusSrcAlpha), alpha: add(One, OneMinusSrcAlpha) }
+        }
         Blending::Multiply => GpuBlendState { color: add(Dst, OneMinusSrcAlpha), alpha: add(Zero, One) },
     }
 }

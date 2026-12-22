@@ -23,6 +23,8 @@ pub enum Blending {
     Normal,
     Additive,
     Multiply,
+    /// Its colour already has its opacity in it, and light may be added on top.
+    Premultiplied,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -57,6 +59,8 @@ pub struct Material {
     pub view_position_node: Option<Node>,
     /// The vertex in clip space, in place of the usual projection.
     pub vertex_node: Option<Node>,
+    /// The depth of each fragment, from 0 near the camera to 1, in place of the surface's.
+    pub depth_node: Option<Node>,
     /// In place of `color`: three components or four.
     pub color_node: Option<Node>,
     pub opacity_node: Option<Node>,
@@ -112,6 +116,7 @@ impl Default for Material {
             position_node: None,
             view_position_node: None,
             vertex_node: None,
+            depth_node: None,
             color_node: None,
             opacity_node: None,
             normal_node: None,
@@ -170,6 +175,7 @@ impl Material {
                 self.position_node,
                 self.view_position_node,
                 self.vertex_node,
+                self.depth_node,
                 self.color_node,
                 self.opacity_node,
                 self.normal_node,
