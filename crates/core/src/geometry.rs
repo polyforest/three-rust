@@ -106,6 +106,11 @@ impl Geometry {
         Self::of(attributes, self.index.clone())
     }
 
+    /// Other triangles between the same corners, which stay shared: a simpler shape, for example.
+    pub fn with_index(&self, index: Vec<u32>) -> Self {
+        Self::of(self.attributes.clone(), Some(Arc::new(index)))
+    }
+
     /// Never reused, for renderers to key their buffers by.
     pub fn id(&self) -> u64 {
         self.id

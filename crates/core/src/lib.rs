@@ -18,7 +18,7 @@ pub use animation::{Change, Clip, Keys, Track};
 pub use camera::{Frustum, Projection};
 pub use color::Color;
 pub use geometry::{Attribute, AttributeData, Bounds, Geometry};
-pub use glam::{DVec3, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
+pub use glam::{DVec3, EulerRot, Mat3, Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4};
 pub use instances::Instances;
 pub use rays::{Hit, Ray};
 pub use scene::{Light, Object, ObjectId, Scene, Shadow};
