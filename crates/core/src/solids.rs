@@ -137,6 +137,27 @@ impl Curve {
     }
 }
 
+/// A curve on which everything goes by how far along it is, as in `getPointAt`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Path {
+    curve: Curve,
+    lengths: Vec<f64>,
+}
+
+impl Path {
+    pub fn new(curve: Curve) -> Self {
+        Self { lengths: curve.lengths(), curve }
+    }
+    pub fn length(&self) -> f64 {
+        self.lengths[200]
+    }
+    /// A point and which way the curve goes on from there, `part` of the length from its start.
+    pub fn at(&self, part: f64) -> [DVec3; 2] {
+        let t = Curve::along(&self.lengths, part.clamp(0.0, 1.0));
+        [self.curve.point(t), self.curve.tangent(t)]
+    }
+}
+
 /// Triangles that don't share corners.
 #[derive(Default)]
 struct Loose {
@@ -692,6 +713,18 @@ impl Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `new CatmullRomCurve3(…)` with its `getLength`, `getPointAt` and `getTangentAt`.
+    #[test]
+    fn paths_go_by_their_length() {
+        let points = [[0.0, 0.0], [1.0, 0.0], [2.0, 2.0], [5.0, 2.0]];
+        let own = Path::new(Curve::new(points.map(|[x, z]| Vec3::new(x, 0.0, z))));
+        assert!((own.length() - 6.339946046271366).abs() < 1e-9);
+        let [at, onwards] = own.at(0.3);
+        assert!(at.distance(DVec3::new(1.3890474229464551, 0.0, 0.7739153995025543)) < 1e-9, "{at}");
+        assert!(onwards.distance(DVec3::new(0.2817152820793965, 0.0, 0.9594980457733753)) < 1e-9, "{onwards}");
+        assert!(own.at(0.0)[0].length() < 1e-9 && own.at(1.0)[0].distance(DVec3::new(5.0, 0.0, 2.0)) < 1e-9);
+    }
 
     #[test]
     fn polyhedra_are_those_of_three() {

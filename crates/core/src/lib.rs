@@ -23,4 +23,4 @@ pub use instances::Instances;
 pub use rays::{Hit, Ray};
 pub use scene::{Light, Object, ObjectId, Scene, Shadow};
 pub use skeleton::{Bone, Skeleton};
-pub use solids::{Curve, Extrusion, Outline};
+pub use solids::{Curve, Extrusion, Outline, Path};
