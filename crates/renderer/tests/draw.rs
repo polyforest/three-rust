@@ -415,7 +415,7 @@ fn a_mirror_blurs() {
     let bright = Material::basic(Color::linear(1.0, 1.0, 1.0)).with(|m| m.tone_mapped = false);
     // Half of the view.
     scene.add(Object::mesh(plane, Arc::new(bright)).at(Vec3::X * 0.5));
-    let mut mirror = Mirror::blurred();
+    let mut mirror = Mirror::blurred(tsl::TextureRef::new(tsl::TextureKind::D2));
     let view = camera(Vec3::Z * 1.2071, Vec3::ZERO);
     loop {
         let target = mirror.target(&mut stage.renderer, [SIZE, SIZE]);

@@ -87,9 +87,9 @@ impl Default for Mirror {
 }
 
 impl Mirror {
-    /// One whose material can read it at smaller levels, once [`blur`](Self::blur) has filled them.
-    pub fn blurred() -> Self {
-        Self { levels: true, ..Self::default() }
+    /// One whose material can read `texture` at smaller levels, once [`blur`](Self::blur) has filled them.
+    pub fn blurred(texture: TextureRef) -> Self {
+        Self { texture, levels: true, own: None }
     }
 
     /// The camera behind a mirror at `point`. `None` from behind it.
