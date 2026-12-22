@@ -90,10 +90,20 @@ impl Geometry {
         attributes: impl IntoIterator<Item = (&'static str, Attribute)>,
         index: Option<Vec<u32>>,
     ) -> Self {
+        let attributes = attributes.into_iter().map(|(n, a)| (n, Arc::new(a))).collect();
+        Self::of(attributes, index.map(Arc::new))
+    }
+    fn of(attributes: BTreeMap<&'static str, Arc<Attribute>>, index: Option<Arc<Vec<u32>>>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let attributes: BTreeMap<_, _> = attributes.into_iter().map(|(n, a)| (n, Arc::new(a))).collect();
         let bounds = attributes.get("position").and_then(|p| Bounds::around(p));
-        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), attributes, index: index.map(Arc::new), bounds }
+        Self { id: NEXT.fetch_add(1, Ordering::Relaxed), attributes, index, bounds }
+    }
+
+    /// Another with one attribute of its own. They share the rest, on the GPU too.
+    pub fn with(&self, name: &'static str, attribute: Attribute) -> Self {
+        let mut attributes = self.attributes.clone();
+        attributes.insert(name, Arc::new(attribute));
+        Self::of(attributes, self.index.clone())
     }
 
     /// Never reused, for renderers to key their buffers by.
