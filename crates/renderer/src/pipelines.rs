@@ -183,6 +183,8 @@ impl Pipeline {
         let depth_write = depth_only || material.depth_write;
         let depth_compare =
             if depth_only || material.depth_test { GpuCompareFunction::LessEqual } else { GpuCompareFunction::Always };
+        let (slope_scale, constant) = if depth_only { (0.0, 0) } else { material.depth_offset };
+        let bias = GpuDepthBiasState { constant, slope_scale, clamp: 0.0 };
         let own_layouts = layouts.clone();
         let compiling = device.create_render_pipeline_async(move |device| {
             let module = device.create_shader_module(None, wgsl);
@@ -217,7 +219,7 @@ impl Pipeline {
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(depth_compare),
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias,
                 }),
                 multisample: GpuMultisampleState { count: pass.samples, ..Default::default() },
                 fragment: has_fragment.then(|| GpuFragmentState {

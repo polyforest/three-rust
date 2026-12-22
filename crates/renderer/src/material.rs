@@ -1,7 +1,8 @@
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{
-        RwLock,
+        OnceLock, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -67,6 +68,9 @@ pub struct Material {
     pub ambient_occlusion_node: Option<Node>,
     /// Fragments where this is false aren't drawn, nor cast a shadow.
     pub mask_node: Option<Node>,
+    /// `polygonOffsetFactor` and `polygonOffsetUnits`: below 0 brings it closer in depth.
+    pub depth_offset: (f32, i32),
+    look: OnceLock<u64>,
     values: RwLock<HashMap<&'static str, [f32; 4]>>,
 }
 
@@ -105,6 +109,8 @@ impl Default for Material {
             emissive_node: None,
             ambient_occlusion_node: None,
             mask_node: None,
+            depth_offset: (0.0, 0),
+            look: OnceLock::new(),
             values: RwLock::new(values),
         }
     }
@@ -131,6 +137,41 @@ impl Material {
     }
     pub fn id(&self) -> u64 {
         self.id
+    }
+    /// The same for materials that differ in nothing but their numbers, which share their shaders.
+    pub(crate) fn look(&self) -> u64 {
+        *self.look.get_or_init(|| {
+            let mut hasher = DefaultHasher::new();
+            (self.shading, self.side, self.blending, self.depth_offset.0.to_bits(), self.depth_offset.1)
+                .hash(&mut hasher);
+            [
+                self.transparent,
+                self.depth_test,
+                self.depth_write,
+                self.fog,
+                self.tone_mapped,
+                self.encoded,
+                self.alpha_test,
+                self.vertex_colors,
+            ]
+            .hash(&mut hasher);
+            [
+                self.position_node,
+                self.view_position_node,
+                self.vertex_node,
+                self.color_node,
+                self.opacity_node,
+                self.normal_node,
+                self.roughness_node,
+                self.metalness_node,
+                self.emissive_node,
+                self.ambient_occlusion_node,
+                self.mask_node,
+            ]
+            .map(|node| node.map(Node::id))
+            .hash(&mut hasher);
+            hasher.finish()
+        })
     }
     /// Sets a number that `material_reference(name, …)` reads.
     pub fn set(&self, name: &'static str, value: f32) {

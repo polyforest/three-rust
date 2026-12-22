@@ -116,6 +116,27 @@ fn a_flat_colour_comes_out_as_given() {
 }
 
 #[test]
+fn like_materials_share_their_shaders() {
+    let mut stage = Stage::new();
+    let camera = camera(Vec3::new(0.0, 0.0, 3.0), Vec3::ZERO);
+    let geometry = Arc::new(Geometry::cuboid(Vec3::ONE));
+    let mut scene = Scene::new();
+    let add = |scene: &mut Scene<Arc<Material>>, color, x| {
+        let material = Arc::new(Material::basic(Color::hex(color)).with(|m| m.tone_mapped = false));
+        scene.add(Object::mesh(geometry.clone(), material).at(Vec3::new(x, 0.0, 0.0)));
+    };
+    add(&mut scene, 0xff0000, -0.7);
+    let around = Environment::default();
+    stage.draw(&mut scene, &camera, &around);
+    add(&mut scene, 0x0000ff, 0.7);
+    let target = Texture::target(stage.renderer.device(), "once", [8, 8], GpuTextureFormat::Rgba8Unorm);
+    let own = Target { view: &target.view, width: 8, height: 8, linear: false };
+    assert_eq!(stage.renderer.render(&mut scene, &camera, &around, own).compiling, 0);
+    let (image, _) = stage.draw(&mut scene, &camera, &around);
+    assert_eq!((image.at(-0.6, 0.0), image.at(0.6, 0.0)), ([255, 0, 0], [0, 0, 255]));
+}
+
+#[test]
 fn a_lit_scene_with_shadows_instances_and_fog() {
     let mut stage = Stage::new();
     let mut scene = Scene::new();

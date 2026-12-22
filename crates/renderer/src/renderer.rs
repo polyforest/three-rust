@@ -155,7 +155,8 @@ pub struct FrameStats {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PipelineKey {
-    material: u64,
+    /// What its shaders are built from.
+    look: u64,
     /// The attributes' names and formats.
     layout: u64,
     pass: PassKind,
@@ -207,7 +208,8 @@ pub struct Renderer {
     uniforms: UniformArena,
     pipelines: Vec<Pipeline>,
     keys: HashMap<PipelineKey, usize>,
-    materials: HashMap<u64, Weak<Material>>,
+    /// The look of each material that has drawn.
+    materials: HashMap<u64, (u64, Weak<Material>)>,
     layouts: HashMap<(u64, u64), u64>,
     attachments: Vec<Attachments>,
     prefilter: Option<Prefilter>,
@@ -557,11 +559,12 @@ impl Renderer {
     ) -> usize {
         let shape = (geometry.id(), instances.map_or(0, |i| i.id()));
         let layout = *self.layouts.entry(shape).or_insert_with(|| layout_key(geometry, instances));
-        let key = PipelineKey { material: material.id(), layout, pass, around };
+        let look = material.look();
+        self.materials.entry(material.id()).or_insert_with(|| (look, Arc::downgrade(material)));
+        let key = PipelineKey { look, layout, pass, around };
         if let Some(own) = self.keys.get(&key) {
             return *own;
         }
-        self.materials.entry(material.id()).or_insert_with(|| Arc::downgrade(material));
         let mut attributes: HashSet<_> = geometry.attributes().map(|(name, _)| name).collect();
         if let Some(instances) = instances {
             instances.read(|_, own| attributes.extend(own.keys()));
@@ -643,17 +646,18 @@ impl Renderer {
         Some(self.prefilter.as_ref()?.blur(&sides, side))
     }
 
-    /// Frees what the program no longer holds: geometry, and pipelines of dropped materials.
+    /// Frees what the program no longer holds: geometry, and pipelines that no material uses.
     fn sweep(&mut self) {
         self.buffers.sweep();
         self.layouts.clear();
-        self.materials.retain(|_, own| own.strong_count() > 0);
-        if self.keys.keys().all(|key| self.materials.contains_key(&key.material)) {
+        self.materials.retain(|_, (_, own)| own.strong_count() > 0);
+        let looks: HashSet<_> = self.materials.values().map(|(look, _)| *look).collect();
+        if self.keys.keys().all(|key| looks.contains(&key.look)) {
             return;
         }
         let mut old: Vec<_> = std::mem::take(&mut self.pipelines).into_iter().map(Some).collect();
         self.keys.retain(|key, index| {
-            let kept = self.materials.contains_key(&key.material);
+            let kept = looks.contains(&key.look);
             if kept {
                 self.pipelines.push(old[*index].take().unwrap());
                 *index = self.pipelines.len() - 1;
