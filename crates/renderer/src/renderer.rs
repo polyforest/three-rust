@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
-use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Scene, Vec3, Vec4};
+use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Vec3, Vec4};
 use three_tsl::{BuildContext, TextureKind, TextureRef, render_uniform};
 use webgpu::*;
 
@@ -40,6 +40,25 @@ impl Camera {
     }
     pub fn looking_up(projection: Projection, eye: Vec3, target: Vec3, up: Vec3) -> Self {
         Self { world: look_at(eye, target, up).inverse(), projection }
+    }
+
+    /// `Raycaster.setFromCamera`: from the camera through a point of its view, which runs from -1 to
+    /// 1 to the right and upwards.
+    pub fn ray(&self, x: f32, y: f32) -> Ray {
+        let back = self.world * self.projection.matrix().inverse();
+        let [near, far] = [0.0, 1.0].map(|depth| back.project_point3(Vec3::new(x, y, depth)));
+        let origin = match self.projection {
+            Projection::Perspective { .. } => self.world.w_axis.truncate(),
+            _ => near,
+        };
+        Ray { origin, direction: (far - near).normalize() }
+    }
+
+    /// Where a point of the world is in the view, from -1 to 1, with its depth from 0 to 1. What is
+    /// behind the camera has none.
+    pub fn project(&self, point: Vec3) -> Option<Vec3> {
+        let clip = self.projection.matrix() * self.world.inverse() * point.extend(1.0);
+        (clip.w > 0.0).then(|| clip.truncate() / clip.w)
     }
 }
 
@@ -721,4 +740,23 @@ fn fill(uniforms: &mut UniformArena, block: &Block, view: &View, world: &Mat4, m
         }
     }
     at
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ray_passes_through_the_point_it_was_cast_at() {
+        let perspective = Projection::Perspective { fov: 42.0, aspect: 1.6, near: 0.1, far: 3000.0 };
+        let level = Projection::Orthographic { left: -4.0, right: 4.0, top: 3.0, bottom: -3.0, near: 0.1, far: 100.0 };
+        for projection in [perspective, level] {
+            let camera = Camera::looking_at(projection, Vec3::new(3.0, 20.0, 9.0), Vec3::new(1.0, 0.0, -2.0));
+            let ray = camera.ray(0.4, -0.7);
+            let shown = camera.project(ray.origin + ray.direction * 25.0).unwrap();
+            assert!((shown.x - 0.4).abs() < 1e-3 && (shown.y + 0.7).abs() < 1e-3, "{shown}");
+        }
+        let camera = Camera::looking_at(perspective, Vec3::ZERO, Vec3::NEG_Z);
+        assert!(camera.project(Vec3::Z).is_none());
+    }
 }
