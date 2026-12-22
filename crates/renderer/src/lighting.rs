@@ -1,5 +1,6 @@
 //! MeshStandardMaterial's lighting from three.js r186, without its optional layers.
 
+use crate::prefilter::{look_up, look_up_diffuse};
 use three_core::{Light, Mat4, Vec3};
 use three_tsl::*;
 
@@ -201,6 +202,7 @@ pub(crate) fn lit_surface(
     lights: &LightUniforms,
     dfg: TextureRef,
     shadow: Option<TextureRef>,
+    around: Option<(TextureRef, Node)>,
     ao: Option<Node>,
 ) -> Node {
     func(|| {
@@ -239,6 +241,17 @@ pub(crate) fn lit_surface(
         });
         // Vertical in world space, as three.js's hemisphere light is by default.
         let ambient = mix(lights.ground, lights.sky, normal_world().y() * 0.5 + 0.5);
+        let (irradiance, radiance) = match around {
+            Some((map, intensity)) => {
+                let r = roughness();
+                // Rough surfaces gather light from nearer their normal.
+                let bent = mix(-v - n * (2 * dot(n, -v)), n, r * r * r * r);
+                let to = normalize((camera_world_matrix() * vec4((normalize(bent), 0))).xyz());
+                let diffuse = look_up_diffuse(map, normal_world()) * std::f32::consts::PI;
+                (diffuse * intensity, look_up(map, to, r) * intensity)
+            }
+            None => (vec3(0), vec3(0)),
+        };
         let around = INDIRECT
             .call(&[
                 n,
@@ -246,8 +259,8 @@ pub(crate) fn lit_surface(
                 roughness(),
                 ao.map_or(float(1), float),
                 ambient,
-                vec3(0),
-                vec3(0),
+                irradiance,
+                radiance,
                 diffuse_contribution(),
                 diffuse_color().rgb(),
                 specular_color(),

@@ -30,7 +30,7 @@ impl Stage {
     fn draw(&mut self, scene: &mut Scene<Arc<Material>>, camera: &Camera, around: &Environment) -> (Image, FrameStats) {
         let texture = self.canvas.get_current_texture().unwrap();
         let view = texture.create_view(&Default::default());
-        let target = Target { view: &view, width: SIZE, height: SIZE };
+        let target = Target { view: &view, width: SIZE, height: SIZE, linear: false };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let stats = loop {
             let stats = self.renderer.render(scene, camera, around, target);
@@ -68,17 +68,16 @@ impl Image {
         let i = (place(-y) * SIZE as usize + place(x)) * 4;
         [0, 1, 2].map(|c| self.0[i + c] as i32)
     }
-    /// Against `reference.png`, which three.js drew. Edges differ a little: three.js blends them
+    /// Against what three.js drew, from a fraction of the way down. Edges differ a little: three.js blends them
     /// before the tone curve. The background isn't compared, as three.js tone maps it.
-    fn compare_with_three(&self) {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!("reference.png"))).read_info().unwrap();
+    fn compare_with_three(&self, theirs: &[u8], from: f32) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(theirs)).read_info().unwrap();
         let mut theirs = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut theirs).unwrap();
         assert_eq!((info.width, info.height), (SIZE, SIZE));
         let step = info.color_type.samples();
         let (mut off, mut total, mut count) = (0, 0u64, 0);
-        // Below the horizon.
-        for i in (SIZE * SIZE * 2 / 5) as usize..(SIZE * SIZE) as usize {
+        for i in (SIZE as f32 * from) as usize * SIZE as usize..(SIZE * SIZE) as usize {
             let worst = (0..3).map(|c| self.0[i * 4 + c].abs_diff(theirs[i * step + c])).max().unwrap();
             total += worst as u64;
             off += (worst > 8) as u32;
@@ -188,14 +187,16 @@ fn a_lit_scene_with_shadows_instances_and_fog() {
 
     let around = Environment {
         background: Color::hex(0xb8c8d8),
-        fog: Some(Fog { color: Color::hex(0xb8c8d8), near: 12.0, far: 40.0 }),
+        fog: Some(Fog::Linear { color: Color::hex(0xb8c8d8), near: 12.0, far: 40.0 }),
         exposure: 1.05,
+        ..Default::default()
     };
     let eye = camera(Vec3::new(0.5, 4.0, 9.0), Vec3::new(0.0, 0.8, 0.0));
     // Without fog, which mixes in after the tone curve here and before it in three.js.
-    let (plain, _) = stage.draw(&mut scene, &eye, &Environment { fog: None, ..around });
+    let (plain, _) = stage.draw(&mut scene, &eye, &Environment { fog: None, ..around.clone() });
     plain.save("plain");
-    plain.compare_with_three();
+    // Below the horizon.
+    plain.compare_with_three(include_bytes!("reference.png"), 0.4);
 
     let (image, stats) = stage.draw(&mut scene, &eye, &around);
     image.save("lit");
@@ -216,4 +217,76 @@ fn a_lit_scene_with_shadows_instances_and_fog() {
     // Elsewhere nothing changes.
     let (x, y) = screen(Vec3::new(3.0, 0.0, 4.0));
     assert_eq!(image.at(x, y), open.at(x, y));
+}
+
+#[test]
+fn a_room_reflected_in_metal_and_a_mirror() {
+    let mut stage = Stage::new();
+    let mut room = room_environment();
+    let map = loop {
+        match stage.renderer.prefilter(&mut room, 0.1, 100.0, 256) {
+            Some(map) => break map,
+            None => std::thread::sleep(std::time::Duration::from_millis(2)),
+        }
+    };
+    let around = Environment { exposure: 1.05, map: Some(Arc::new(map)), map_intensity: 0.8, ..Default::default() };
+    let checks: Vec<u8> = (0..64 * 64)
+        .flat_map(|i| {
+            let v = if (((i % 64) >> 3) ^ ((i / 64) >> 3)) & 1 == 1 { 200 } else { 40 };
+            [v, v, v, 255]
+        })
+        .collect();
+    let options = TextureOptions { wrap: Wrap::Repeat, ..Default::default() };
+    let checks = Texture::from_rgba(&stage.device, "checks", [64, 64], &checks, false, options);
+    let map = tsl::TextureRef::new(tsl::TextureKind::D2);
+    stage.renderer.bind_texture(map, checks);
+
+    let mut scene = Scene::new();
+    let ball = Arc::new(Geometry::sphere(0.8, 48, 32));
+    let bumpy = Material::standard(Color::hex(0xc0c0c0), 0.5, 0.2).with(|m| {
+        m.color_node = Some(tsl::texture(map, tsl::uv()).xyz() * tsl::material_color());
+        m.normal_node = Some(tsl::bump_map(map, tsl::uv(), 0.5));
+    });
+    let balls = [
+        Material::standard(Color::hex(0xffffff), 0.05, 1.0),
+        Material::standard(Color::hex(0xe0a92a), 0.35, 1.0),
+        Material::standard(Color::hex(0x5d8fc4), 0.7, 0.0),
+        bumpy,
+    ];
+    for (i, material) in balls.into_iter().enumerate() {
+        scene.add(Object::mesh(ball.clone(), Arc::new(material)).at(Vec3::new(i as f32 * 1.75 - 2.6, 0.9, 0.0)));
+    }
+    let mut mirror = Mirror::default();
+    let floor = Material::basic(Color::hex(0xffffff)).with(|m| {
+        let at = tsl::vec2((1 - tsl::screen_uv().x(), tsl::screen_uv().y()));
+        m.color_node = Some(tsl::texture(mirror.texture, at).xyz() * 0.6 + 0.02);
+    });
+    let floor = scene.add(Object {
+        rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        ..Object::mesh(Arc::new(Geometry::plane(Vec2::splat(14.0), [1, 1])), Arc::new(floor))
+    });
+    let spark = Material::basic(Color::hex(0xff8020)).with(|m| {
+        (m.transparent, m.depth_write, m.blending) = (true, false, Blending::Additive);
+        m.view_position_node = Some(tsl::face_camera());
+    });
+    scene.add(Object {
+        scale: Vec3::new(1.2, 0.5, 1.0),
+        ..Object::mesh(Arc::new(Geometry::plane(Vec2::ONE, [1, 1])), Arc::new(spark)).at(Vec3::new(0.9, 2.2, 0.5))
+    });
+
+    let eye = camera(Vec3::new(0.4, 2.0, 7.0), Vec3::new(0.0, 0.7, 0.0));
+    let behind = Mirror::camera(&eye, Vec3::ZERO, Vec3::Y).unwrap();
+    assert!(Mirror::camera(&eye, Vec3::ZERO, -Vec3::Y).is_none(), "its back shows nothing");
+    scene.get_mut(floor).unwrap().visible = false;
+    loop {
+        let target = mirror.target(&mut stage.renderer, [SIZE, SIZE]);
+        if stage.renderer.render(&mut scene, &behind, &around, target).compiling == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    scene.get_mut(floor).unwrap().visible = true;
+    let (image, _) = stage.draw(&mut scene, &eye, &around);
+    image.save("room");
+    image.compare_with_three(include_bytes!("room.png"), 0.0);
 }

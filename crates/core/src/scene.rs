@@ -199,6 +199,18 @@ impl<M> Scene<M> {
         self.entry(id).map(|e| e.world)
     }
 
+    /// Everything under an object, parents before children.
+    pub fn descendants(&self, id: ObjectId) -> Vec<ObjectId> {
+        let mut all: Vec<_> = self.entry(id).map_or(Vec::new(), |e| e.children.clone());
+        let mut next = 0;
+        while let Some(id) = all.get(next) {
+            let children = self.entry(*id).unwrap().children.clone();
+            all.extend(children);
+            next += 1;
+        }
+        all
+    }
+
     /// Works out where everything visible stands. Call it once a frame, before drawing.
     pub fn update_world(&mut self) {
         let mut open: Vec<_> = self.roots.iter().map(|id| (*id, Mat4::IDENTITY)).collect();

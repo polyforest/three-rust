@@ -19,11 +19,18 @@ pub enum Projection {
         near: f32,
         far: f32,
     },
+    /// Any other, such as a mirror's.
+    Custom {
+        matrix: Mat4,
+        near: f32,
+        far: f32,
+    },
 }
 
 impl Projection {
     pub fn matrix(&self) -> Mat4 {
         match *self {
+            Self::Custom { matrix, .. } => matrix,
             Self::Perspective { fov, aspect, near, far } => {
                 let y = 1.0 / (fov.to_radians() * 0.5).tan();
                 let depth = far / (near - far);
@@ -48,13 +55,13 @@ impl Projection {
 
     pub fn near(&self) -> f32 {
         match *self {
-            Self::Perspective { near, .. } | Self::Orthographic { near, .. } => near,
+            Self::Perspective { near, .. } | Self::Orthographic { near, .. } | Self::Custom { near, .. } => near,
         }
     }
 
     pub fn far(&self) -> f32 {
         match *self {
-            Self::Perspective { far, .. } | Self::Orthographic { far, .. } => far,
+            Self::Perspective { far, .. } | Self::Orthographic { far, .. } | Self::Custom { far, .. } => far,
         }
     }
 }

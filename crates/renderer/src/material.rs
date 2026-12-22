@@ -46,10 +46,14 @@ pub struct Material {
     pub fog: bool,
     /// Drawn through the tone curve. Off for colours meant for the display.
     pub tone_mapped: bool,
+    /// Its colour is what the display shows, already encoded: added glows, for example.
+    pub encoded: bool,
     pub alpha_test: bool,
     pub vertex_colors: bool,
     /// Statements that move `position_local` and `normal_local`.
     pub position_node: Option<Node>,
+    /// The vertex in view space, in place of where the object puts it: `face_camera()` for sprites.
+    pub view_position_node: Option<Node>,
     /// The vertex in clip space, in place of the usual projection.
     pub vertex_node: Option<Node>,
     /// In place of `color`: three components or four.
@@ -87,9 +91,11 @@ impl Default for Material {
             depth_write: true,
             fog: true,
             tone_mapped: true,
+            encoded: false,
             alpha_test: false,
             vertex_colors: false,
             position_node: None,
+            view_position_node: None,
             vertex_node: None,
             color_node: None,
             opacity_node: None,

@@ -1,4 +1,5 @@
-use crate::Attribute;
+use crate::{Attribute, AttributeData};
+use glam::Mat4;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -26,6 +27,14 @@ impl Instances {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let state = State { version: 0, count, attributes: attributes.into_iter().collect() };
         Self { id: NEXT.fetch_add(1, Ordering::Relaxed), state: RwLock::new(state) }
+    }
+    /// `InstancedMesh`: a matrix for each copy.
+    pub fn matrices(matrices: &[Mat4]) -> Self {
+        let rows = ["instanceRow0", "instanceRow1", "instanceRow2"].into_iter().enumerate().map(|(row, name)| {
+            let data = matrices.iter().flat_map(|m| m.row(row).to_array()).collect();
+            (name, Attribute::new(AttributeData::F32(data), 4))
+        });
+        Self::new(matrices.len() as u32, rows)
     }
     pub fn id(&self) -> u64 {
         self.id

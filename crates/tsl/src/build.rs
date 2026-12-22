@@ -16,6 +16,8 @@ pub struct BuildContext {
     pub back_side: bool,
     /// Drawing to a texture rather than the canvas.
     pub render_target: bool,
+    /// The vertex in view space, if not where the object's matrix puts `position_local`.
+    pub view_position: Option<Node>,
 }
 
 /// A vertex and a fragment shader to compile.
@@ -113,6 +115,8 @@ struct Builder<'a> {
     scopes: Vec<Scope>,
     /// Statements that run before the stage's own.
     prologue: Scope,
+    /// Whether those are being written now.
+    starting: bool,
     prepared: HashSet<(Stage, u32)>,
     privates: Vec<(String, Ty)>,
     declared: HashSet<String>,
@@ -210,6 +214,7 @@ impl<'a> Builder<'a> {
             resolved: HashMap::new(),
             scopes: Vec::new(),
             prologue: Scope { names: HashMap::new(), code: String::new() },
+            starting: false,
             prepared: HashSet::new(),
             privates: Vec::new(),
             declared: HashSet::new(),
@@ -338,11 +343,16 @@ impl<'a> Builder<'a> {
 
     /// Runs `body` as the stage's first statements, whatever block is open.
     fn at_start(&mut self, body: impl FnOnce(&mut Self)) {
+        // A starting value that needs another: the other one goes first, right here.
+        if std::mem::replace(&mut self.starting, true) {
+            return body(self);
+        }
         let prologue = std::mem::replace(&mut self.prologue, Scope { names: HashMap::new(), code: String::new() });
         let open = std::mem::replace(&mut self.scopes, vec![prologue]);
         body(self);
         self.prologue = self.scopes.pop().unwrap();
         self.scopes = open;
+        self.starting = false;
     }
 
     fn block(&mut self, block: &Block) {

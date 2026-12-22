@@ -11,9 +11,12 @@ pub(crate) struct Shared {
     pub lights: LightUniforms,
     pub dfg: TextureRef,
     pub shadow_map: TextureRef,
+    pub environment: TextureRef,
+    pub environment_intensity: Node,
     pub fog_color: Node,
-    /// Where fog starts and where it is complete. It is off while both are 0.
-    pub fog_range: Node,
+    /// Where fog starts and where it is complete, and its density if it is exponential instead.
+    /// It is off while all are 0.
+    pub fog: Node,
 }
 
 fn diffuse(material: &Material, context: &BuildContext) {
@@ -55,21 +58,29 @@ fn standard(material: &Material, context: &BuildContext) {
     diffuse_contribution().assign(diffuse_color().rgb() * (1 - metalness()));
 }
 
-fn color(material: &Material, shared: &Shared, context: &BuildContext, shadows: bool) -> Node {
+/// What a draw's shaders use of the scene.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Around {
+    pub shadows: bool,
+    pub environment: bool,
+}
+
+fn color(material: &Material, shared: &Shared, context: &BuildContext, around: Around) -> Node {
     func(|| {
         diffuse(material, context);
         let mut light = diffuse_color().rgb();
         if material.shading == Shading::Standard {
             standard(material, context);
             normal_view().assign(material.normal_node.unwrap_or(normal_view_geometry()));
-            let map = shadows.then_some(shared.shadow_map);
-            light = lit_surface(&shared.lights, shared.dfg, map, material.ambient_occlusion_node);
+            let map = around.shadows.then_some(shared.shadow_map);
+            let around = around.environment.then_some((shared.environment, shared.environment_intensity));
+            light = lit_surface(&shared.lights, shared.dfg, map, around, material.ambient_occlusion_node);
         }
         if material.emissive_node.is_some() || material.shading == Shading::Standard {
             light = light + material.emissive_node.map_or(material_emissive(), vec3);
         }
         output().assign(vec4((light, diffuse_color().w())).max(0));
-        let display = !context.render_target;
+        let display = !context.render_target && !material.encoded;
         let mut shown = output().rgb();
         if display {
             if material.tone_mapped {
@@ -79,11 +90,11 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, shadows: 
         }
         if material.fog {
             let haze = if display { srgb_transfer_oetf(shared.fog_color) } else { shared.fog_color };
-            let range = shared.fog_range;
+            let fog = shared.fog;
             let thick = select(
-                range.y().greater_than(range.x()),
-                range_fog_factor(range.x(), range.y().max(range.x() + 1e-6)),
-                0,
+                fog.y().greater_than(fog.x()),
+                range_fog_factor(fog.x(), fog.y().max(fog.x() + 1e-6)),
+                density_fog_factor(fog.z()),
             );
             shown = mix(shown, haze, thick);
         }
@@ -91,12 +102,27 @@ fn color(material: &Material, shared: &Shared, context: &BuildContext, shadows: 
     })
 }
 
-pub(crate) fn color_program(material: &Material, shared: &Shared, context: &BuildContext, shadows: bool) -> Program {
+/// Instance matrices, then the material's own statements.
+fn setup(material: &Material, context: &BuildContext) -> Option<Node> {
+    if !context.attributes.contains("instanceRow0") {
+        return material.position_node;
+    }
+    Some(steps(|| {
+        let m = instance_matrix();
+        normal_local().assign(transform_normal(normal_local(), m));
+        position_local().assign((m * vec4((position_local(), 1))).xyz());
+        if let Some(own) = material.position_node {
+            own.run();
+        }
+    }))
+}
+
+pub(crate) fn color_program(material: &Material, shared: &Shared, context: &BuildContext, around: Around) -> Program {
     Render {
         context,
-        setup: material.position_node,
+        setup: setup(material, context),
         position: material.vertex_node.unwrap_or(model_view_projection()),
-        outputs: &[color(material, shared, context, shadows)],
+        outputs: &[color(material, shared, context, around)],
         fragment: None,
     }
     .build()
@@ -107,7 +133,7 @@ pub(crate) fn depth_program(material: &Material, context: &BuildContext) -> Prog
     let cut = material.alpha_test || material.mask_node.is_some();
     Render {
         context,
-        setup: material.position_node,
+        setup: setup(material, context),
         position: model_view_projection(),
         outputs: &[],
         fragment: cut.then(|| steps(|| diffuse(material, context))),

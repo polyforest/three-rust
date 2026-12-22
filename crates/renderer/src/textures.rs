@@ -32,6 +32,62 @@ pub struct Texture {
 }
 
 impl Texture {
+    /// Something to draw into and then read, filtered.
+    pub fn target(device: &GpuDevice, label: &str, size: [u32; 2], format: GpuTextureFormat) -> Self {
+        let texture = device.create_texture(&GpuTextureDescriptor {
+            label: Some(label),
+            size: GpuExtent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: GpuTextureDimension::D2,
+            format,
+            usage: GpuTextureUsage::TEXTURE_BINDING
+                | GpuTextureUsage::RENDER_ATTACHMENT
+                | GpuTextureUsage::COPY_SRC
+                | GpuTextureUsage::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&Default::default());
+        Self { texture, view, sampler: sampler(device, TextureOptions::default()) }
+    }
+
+    /// Four bytes a pixel, with every smaller level worked out from them. Rows run upwards when
+    /// `flip` is on, as three.js uploads pictures.
+    ///
+    /// # Panics
+    /// If there aren't four bytes a pixel.
+    pub fn from_rgba(
+        device: &GpuDevice,
+        label: &str,
+        size: [u32; 2],
+        pixels: &[u8],
+        flip: bool,
+        options: TextureOptions,
+    ) -> Self {
+        assert_eq!(pixels.len(), (size[0] * size[1] * 4) as usize, "four bytes a pixel");
+        let row = size[0] as usize * 4;
+        let first: Vec<u8> = if flip { pixels.rchunks(row).flatten().copied().collect() } else { pixels.to_vec() };
+        let mut levels = vec![first];
+        let [mut w, mut h] = size.map(|v| v as usize);
+        while w > 1 || h > 1 {
+            let last = levels.last().unwrap();
+            let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+            let mut next = Vec::with_capacity(nw * nh * 4);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let of = |dx: usize, dy: usize| ((y * 2 + dy).min(h - 1) * w + (x * 2 + dx).min(w - 1)) * 4;
+                    let four = [of(0, 0), of(1, 0), of(0, 1), of(1, 1)];
+                    next.extend((0..4).map(|c| ((four.iter().map(|i| last[i + c] as u32).sum::<u32>() + 2) / 4) as u8));
+                }
+            }
+            levels.push(next);
+            (w, h) = (nw, nh);
+        }
+        let levels: Vec<&[u8]> = levels.iter().map(|l| &l[..]).collect();
+        Self::new(device, label, size, GpuTextureFormat::Rgba8Unorm, &levels, options)
+    }
+
     /// Uploads mip levels, largest first, of `format`. Blocks of compressed formats are in rows.
     pub fn new(
         device: &GpuDevice,

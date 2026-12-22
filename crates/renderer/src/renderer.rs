@@ -3,15 +3,17 @@ use crate::{
     buffers::{Buffers, UniformArena},
     dfg::DFG,
     lighting::LightUniforms,
+    material::Shading,
     pipelines::{Block, Known, PassKind, Pipeline, Source, Stream},
-    surface::{Shared, color_program, depth_program},
+    prefilter::{EnvironmentMap, FORMAT as LINEAR, Prefilter},
+    surface::{Around, Shared, color_program, depth_program},
     textures::{Textures, shadow_map},
 };
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Weak},
 };
-use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Scene, Vec3};
+use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Scene, Vec3, Vec4};
 use three_tsl::{BuildContext, TextureKind, TextureRef, render_uniform};
 use webgpu::*;
 
@@ -34,42 +36,101 @@ pub struct Camera {
 
 impl Camera {
     pub fn looking_at(projection: Projection, eye: Vec3, target: Vec3) -> Self {
-        let view = glam_look_at(eye, target);
-        Self { world: view.inverse(), projection }
+        Self::looking_up(projection, eye, target, Vec3::Y)
+    }
+    pub fn looking_up(projection: Projection, eye: Vec3, target: Vec3, up: Vec3) -> Self {
+        Self { world: look_at(eye, target, up).inverse(), projection }
     }
 }
 
-/// A view matrix, looking along −z with y up.
-fn glam_look_at(eye: Vec3, target: Vec3) -> Mat4 {
-    let mut z = (eye - target).normalize_or(Vec3::Z);
-    if Vec3::Y.cross(z).length_squared() < 1e-12 {
-        // Straight up or down: tip it a little, as three.js does.
-        z = (z + Vec3::Z * 1e-4).normalize();
+/// A flat mirror: what `reflector()` draws in three.js. Draw the scene without the mirror itself,
+/// from [`camera`](Self::camera) into [`target`](Self::target), then have the mirror's material
+/// read [`texture`](Self::texture) at `screen_uv()` with x turned round.
+pub struct Mirror {
+    pub texture: TextureRef,
+    own: Option<(Texture, [u32; 2])>,
+}
+
+impl Default for Mirror {
+    fn default() -> Self {
+        Self { texture: TextureRef::new(TextureKind::D2), own: None }
     }
-    let x = Vec3::Y.cross(z).normalize();
+}
+
+impl Mirror {
+    /// The camera behind a mirror at `point`. `None` from behind it.
+    pub fn camera(eye: &Camera, point: Vec3, normal: Vec3) -> Option<Camera> {
+        let at = eye.world.w_axis.truncate();
+        if (point - at).dot(normal) > 0.0 {
+            return None;
+        }
+        let across = |v: Vec3| v - normal * (2.0 * v.dot(normal));
+        let from = point - across(point - at);
+        let ahead = at - eye.world.z_axis.truncate().normalize();
+        let target = point - across(point - ahead);
+        let up = across(eye.world.y_axis.truncate().normalize());
+        let view = look_at(from, target, up);
+        // Clip what is behind the mirror (Lengyel's oblique near plane).
+        let n = view.transform_vector3(normal);
+        let plane = n.extend(-n.dot(view.transform_point3(point)));
+        let mut p = eye.projection.matrix().to_cols_array();
+        let sign = |v: f32| if v == 0.0 { 0.0 } else { v.signum() };
+        let q = Vec4::new((sign(plane.x) + p[8]) / p[0], (sign(plane.y) + p[9]) / p[5], -1.0, (1.0 + p[10]) / p[14]);
+        let plane = plane / plane.dot(q);
+        [p[2], p[6], p[10], p[14]] = plane.to_array();
+        let (near, far) = (eye.projection.near(), eye.projection.far());
+        Some(Camera {
+            world: view.inverse(),
+            projection: Projection::Custom { matrix: Mat4::from_cols_array(&p), near, far },
+        })
+    }
+
+    /// Where to draw the reflection.
+    pub fn target(&mut self, renderer: &mut Renderer, size: [u32; 2]) -> Target<'_> {
+        if self.own.as_ref().is_none_or(|(_, own)| *own != size) {
+            let texture = Texture::target(&renderer.device, "mirror", size, LINEAR);
+            renderer.bind_texture(self.texture, texture.clone());
+            self.own = Some((texture, size));
+        }
+        Target { view: &self.own.as_ref().unwrap().0.view, width: size[0], height: size[1], linear: true }
+    }
+}
+
+/// A view matrix, looking along −z with `up` up.
+fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Mat4 {
+    let mut z = (eye - target).normalize_or(Vec3::Z);
+    if up.cross(z).length_squared() < 1e-12 {
+        // Along `up`: tip it a little, as three.js does.
+        z = (z + if up.z.abs() == 1.0 { Vec3::X } else { Vec3::Z } * 1e-4).normalize();
+    }
+    let x = up.cross(z).normalize();
     let y = z.cross(x);
     Mat4::from_cols(x.extend(0.0), y.extend(0.0), z.extend(0.0), eye.extend(1.0)).inverse()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fog {
-    pub color: Color,
-    pub near: f32,
-    pub far: f32,
+pub enum Fog {
+    /// From nothing at `near` to everything at `far`.
+    Linear { color: Color, near: f32, far: f32 },
+    /// `FogExp2`.
+    Exponential { color: Color, density: f32 },
 }
 
 /// What surrounds a scene.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Environment {
     /// Shown where nothing is drawn, as it is (not tone mapped).
     pub background: Color,
     pub fog: Option<Fog>,
     pub exposure: f32,
+    /// What standard materials reflect, from [`Renderer::prefilter`].
+    pub map: Option<Arc<EnvironmentMap>>,
+    pub map_intensity: f32,
 }
 
 impl Default for Environment {
     fn default() -> Self {
-        Self { background: Color::BLACK, fog: None, exposure: 1.0 }
+        Self { background: Color::BLACK, fog: None, exposure: 1.0, map: None, map_intensity: 1.0 }
     }
 }
 
@@ -79,6 +140,8 @@ pub struct Target<'a> {
     pub view: &'a GpuTextureView,
     pub width: u32,
     pub height: u32,
+    /// It is an `Rgba16Float` texture for shaders to read: colour stays linear.
+    pub linear: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,7 +159,7 @@ struct PipelineKey {
     /// The attributes' names and formats.
     layout: u64,
     pass: PassKind,
-    shadows: bool,
+    around: Around,
 }
 
 struct Item {
@@ -128,6 +191,9 @@ struct View {
 
 struct Attachments {
     size: [u32; 2],
+    linear: bool,
+    /// The frame that last drew with them.
+    used: u64,
     color: Option<GpuTextureView>,
     depth: GpuTextureView,
 }
@@ -143,7 +209,9 @@ pub struct Renderer {
     keys: HashMap<PipelineKey, usize>,
     materials: HashMap<u64, Weak<Material>>,
     layouts: HashMap<(u64, u64), u64>,
-    attachments: Option<Attachments>,
+    attachments: Vec<Attachments>,
+    prefilter: Option<Prefilter>,
+    environment: u64,
     shadow_size: [u32; 2],
     shadow_view: GpuTextureView,
     zeros: GpuBuffer,
@@ -157,7 +225,9 @@ impl Renderer {
             dfg: TextureRef::new(TextureKind::D2),
             shadow_map: TextureRef::new(TextureKind::Shadow),
             fog_color: render_uniform([0.0; 3]),
-            fog_range: render_uniform([0.0; 2]),
+            environment: TextureRef::new(TextureKind::D2),
+            environment_intensity: render_uniform(1.0),
+            fog: render_uniform([0.0; 3]),
         };
         let mut textures = Textures::default();
         let table: Vec<u8> = DFG.iter().flat_map(|v| v.to_ne_bytes()).collect();
@@ -179,7 +249,9 @@ impl Renderer {
             keys: HashMap::new(),
             materials: HashMap::new(),
             layouts: HashMap::new(),
-            attachments: None,
+            attachments: Vec::new(),
+            prefilter: None,
+            environment: 0,
             shadow_size: [1, 1],
             shadow_view,
             zeros: device.create_buffer(&GpuBufferDescriptor {
@@ -239,7 +311,7 @@ impl Renderer {
         scene.visit(|_, object, world| lights.extend(object.light.map(|light| (light, *world))));
         let casting = self.shared.lights.set(&lights, &view_matrix);
         let sun = casting.map(|(at, target, shadow)| {
-            let view = glam_look_at(at, target);
+            let view = look_at(at, target, Vec3::Y);
             let projection = shadow.camera.matrix();
             // From clip space to texture coordinates, with y still up.
             let half = Mat4::from_translation(Vec3::new(0.5, 0.5, 0.0)) * Mat4::from_scale(Vec3::new(0.5, 0.5, 1.0));
@@ -257,16 +329,28 @@ impl Renderer {
             let (near, far) = (shadow.camera.near(), shadow.camera.far());
             View { view, world: view.inverse(), projection, near, far, screen, exposure: 1.0 }
         });
-        let fog = environment.fog.unwrap_or(Fog { color: Color::BLACK, near: 0.0, far: 0.0 });
-        self.shared.fog_color.as_uniform().set(&fog.color.to_array());
-        self.shared.fog_range.as_uniform().set(&[fog.near, fog.far]);
+        let (haze, fog) = match environment.fog {
+            Some(Fog::Linear { color, near, far }) => (color, [near, far, 0.0]),
+            Some(Fog::Exponential { color, density }) => (color, [0.0, 0.0, density]),
+            None => (Color::BLACK, [0.0; 3]),
+        };
+        self.shared.fog_color.as_uniform().set(&haze.to_array());
+        self.shared.fog.as_uniform().set(&fog);
+        if let Some(map) = &environment.map {
+            self.shared.environment_intensity.as_uniform().set(&[environment.map_intensity]);
+            if self.environment != map.id {
+                self.environment = map.id;
+                self.textures.bind(self.shared.environment, map.texture.clone());
+            }
+        }
+        let lit_around = environment.map.is_some();
 
         // Decide what to draw.
         let mut stats = FrameStats::default();
         let color_pass = |flipped| PassKind {
-            color: Some(self.options.format),
+            color: Some(if target.linear { LINEAR } else { self.options.format }),
             depth: DEPTH,
-            samples: self.options.samples,
+            samples: if target.linear { 1 } else { self.options.samples },
             flipped,
         };
         let shadow_pass = |flipped| PassKind { color: None, depth: SHADOW_DEPTH, samples: 1, flipped };
@@ -282,7 +366,7 @@ impl Renderer {
                 !object.frustum_culled || geometry.bounds().is_none_or(|bounds| frustum.sees(bounds, world))
             };
             let flipped = Mat3::from_mat4(*world).determinant() < 0.0;
-            let mut want = |pass, shadows, depth| {
+            let mut want = |pass, around, depth| {
                 let instances = object.instances.clone();
                 wanted.push((
                     geometry.clone(),
@@ -292,20 +376,22 @@ impl Renderer {
                     object.render_order,
                     depth,
                     pass,
-                    shadows,
+                    around,
                 ));
             };
             if seen(&frustum) {
                 let clip = main.projection * main.view * world.w_axis;
-                want(color_pass(flipped), object.receive_shadow && sun.is_some(), clip.z / clip.w);
+                let lit = material.shading == Shading::Standard;
+                let shadows = lit && object.receive_shadow && sun.is_some();
+                want(color_pass(flipped), Around { shadows, environment: lit && lit_around }, clip.z / clip.w);
             }
             if object.cast_shadow && sun_frustum.as_ref().is_some_and(seen) {
-                want(shadow_pass(flipped), false, 0.0);
+                want(shadow_pass(flipped), Around { shadows: false, environment: false }, 0.0);
             }
         });
         let (mut opaque, mut transparent, mut casters) = (Vec::new(), Vec::new(), Vec::new());
-        for (geometry, material, instances, world, order, depth, pass, shadows) in wanted {
-            let pipeline = self.pipeline(&geometry, &material, instances.as_ref(), pass, shadows);
+        for (geometry, material, instances, world, order, depth, pass, around) in wanted {
+            let pipeline = self.pipeline(&geometry, &material, instances.as_ref(), pass, around, target.linear);
             let own = &mut self.pipelines[pipeline];
             if !own.poll() {
                 stats.compiling += 1;
@@ -360,10 +446,10 @@ impl Renderer {
             stats.shadow_draws = draws;
             pass.end();
         }
-        self.attach(size);
-        let attachments = self.attachments.as_ref().unwrap();
+        let own = self.attach(size, target.linear);
+        let attachments = &self.attachments[own];
         let encode = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(0.41666) - 0.055 } as f64;
-        let [r, g, b] = environment.background.to_array().map(encode);
+        let [r, g, b] = environment.background.to_array().map(|c| if target.linear { c as f64 } else { encode(c) });
         let (view, resolve_target, store) = match &attachments.color {
             Some(many) => (many, Some(target.view), GpuStoreOp::Discard),
             None => (target.view, None, GpuStoreOp::Store),
@@ -466,11 +552,12 @@ impl Renderer {
         material: &Arc<Material>,
         instances: Option<&Arc<Instances>>,
         pass: PassKind,
-        shadows: bool,
+        around: Around,
+        linear: bool,
     ) -> usize {
         let shape = (geometry.id(), instances.map_or(0, |i| i.id()));
         let layout = *self.layouts.entry(shape).or_insert_with(|| layout_key(geometry, instances));
-        let key = PipelineKey { material: material.id(), layout, pass, shadows };
+        let key = PipelineKey { material: material.id(), layout, pass, around };
         if let Some(own) = self.keys.get(&key) {
             return *own;
         }
@@ -483,10 +570,11 @@ impl Renderer {
             attributes,
             double_sided: material.side == Side::Double,
             back_side: material.side == Side::Back,
-            render_target: false,
+            render_target: linear,
+            view_position: material.view_position_node,
         };
         let program = match pass.color {
-            Some(_) => color_program(material, &self.shared, &context, shadows),
+            Some(_) => color_program(material, &self.shared, &context, around),
             None => depth_program(material, &context),
         };
         self.pipelines.push(Pipeline::new(&self.device, program, material, geometry, instances, pass));
@@ -494,16 +582,20 @@ impl Renderer {
         self.pipelines.len() - 1
     }
 
-    fn attach(&mut self, size: [u32; 2]) {
-        if self.attachments.as_ref().is_some_and(|a| a.size == size) {
-            return;
+    fn attach(&mut self, size: [u32; 2], linear: bool) -> usize {
+        let frame = self.frame;
+        self.attachments.retain(|a| a.used + 8 > frame);
+        if let Some(at) = self.attachments.iter().position(|a| a.size == size && a.linear == linear) {
+            self.attachments[at].used = frame;
+            return at;
         }
+        let samples = if linear { 1 } else { self.options.samples };
         let create = |format| {
             let texture = self.device.create_texture(&GpuTextureDescriptor {
                 label: Some("frame"),
                 size: GpuExtent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                 mip_level_count: 1,
-                sample_count: self.options.samples,
+                sample_count: samples,
                 dimension: GpuTextureDimension::D2,
                 format,
                 usage: GpuTextureUsage::RENDER_ATTACHMENT,
@@ -512,8 +604,43 @@ impl Renderer {
             });
             texture.create_view(&Default::default())
         };
-        let color = (self.options.samples > 1).then(|| create(self.options.format));
-        self.attachments = Some(Attachments { size, color, depth: create(DEPTH) });
+        let color = (samples > 1).then(|| create(self.options.format));
+        self.attachments.push(Attachments { size, linear, used: frame, color, depth: create(DEPTH) });
+        self.attachments.len() - 1
+    }
+
+    /// `PMREMGenerator.fromScene`: what surrounds the origin of a scene, for materials to reflect.
+    /// `None` while its shaders compile, so ask again next frame. `side` is a power of two.
+    pub fn prefilter(
+        &mut self,
+        scene: &mut Scene<Arc<Material>>,
+        near: f32,
+        far: f32,
+        side: u32,
+    ) -> Option<EnvironmentMap> {
+        let ready = self.prefilter.get_or_insert_with(|| Prefilter::new(&self.device)).poll();
+        let projection = Projection::Perspective { fov: 90.0, aspect: 1.0, near, far };
+        let mut compiling = 0;
+        // The map is upside down: down comes where up would.
+        let sides = [
+            (Vec3::X, Vec3::Y),
+            (-Vec3::Y, Vec3::Z),
+            (Vec3::Z, Vec3::Y),
+            (-Vec3::X, Vec3::Y),
+            (Vec3::Y, -Vec3::Z),
+            (-Vec3::Z, Vec3::Y),
+        ]
+        .map(|(ahead, up)| {
+            let texture = Texture::target(&self.device, "side", [side; 2], LINEAR);
+            let camera = Camera::looking_up(projection, Vec3::ZERO, ahead, up);
+            let target = Target { view: &texture.view, width: side, height: side, linear: true };
+            compiling += self.render(scene, &camera, &Environment::default(), target).compiling;
+            texture.texture
+        });
+        if !ready || compiling > 0 {
+            return None;
+        }
+        Some(self.prefilter.as_ref()?.blur(&sides, side))
     }
 
     /// Frees what the program no longer holds: geometry, and pipelines of dropped materials.

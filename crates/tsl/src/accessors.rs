@@ -2,11 +2,11 @@
 //! Each is one node, however often it is asked for, so shaders share what they work out.
 
 use crate::{
-    Node, Scalar, Ty, UniformGroup, cross, deferred, dot, float, func,
+    Node, Scalar, TextureRef, Ty, UniformGroup, cross, deferred, dot, float, func,
     functions::{attribute, builtin_uniform, property, varying, varying_property},
-    mat3, material_reference,
+    mat3, mat4, material_reference,
     node::Kind,
-    normalize, select, vec2, vec3, vec4,
+    normalize, select, texture, vec2, vec3, vec4,
 };
 use std::sync::LazyLock;
 
@@ -70,7 +70,18 @@ accessors! {
     normal_local = starting("normalLocal", Ty::VEC3, normal_geometry());
     instance_color = varying_property("instanceColor", Ty::VEC3);
     position_world = varying((model_world_matrix() * vec4((position_local(), 1))).xyz());
-    position_view = varying((model_view_matrix() * vec4((position_local(), 1))).xyz());
+    position_view = deferred(Ty::VEC3, |context| varying(match context.view_position {
+        Some(own) => own,
+        None => (model_view_matrix() * vec4((position_local(), 1))).xyz(),
+    }));
+    /// Where this copy stands, from the attributes of `Instances::matrices`.
+    instance_matrix = deferred(Ty::MAT4, |context| {
+        if !context.attributes.contains("instanceRow0") {
+            return mat4(([1.0, 0.0, 0.0, 0.0f32], [0.0, 1.0, 0.0, 0.0f32], [0.0, 0.0, 1.0, 0.0f32], [0.0, 0.0, 0.0, 1.0f32]));
+        }
+        let [x, y, z] = ["instanceRow0", "instanceRow1", "instanceRow2"].map(|name| attribute(name, Ty::VEC4));
+        mat4((x, y, z, [0.0, 0.0, 0.0, 1.0f32])).transpose()
+    });
     /// Towards the camera, in view space.
     position_view_direction = normalize(-position_view());
     /// `cameraProjectionMatrix * modelViewMatrix * positionLocal`.
@@ -125,6 +136,29 @@ pub fn perturb_normal(tangent: Node, at: Node) -> Node {
     })
 }
 
+/// `bumpMap`: the smooth normal tilted by how a height map changes across the screen.
+pub fn bump_map(height: TextureRef, at: Node, scale: impl crate::IntoNode) -> Node {
+    let scale = scale.into_node();
+    func(|| {
+        let (p, n) = (position_view(), normal_view_geometry());
+        let here = texture(height, at).x().to_var();
+        let slope = vec2((texture(height, at + at.dfdx()).x() - here, texture(height, at + at.dfdy()).x() - here));
+        let slope = (slope * scale).to_var();
+        let (x, y) = (normalize(p.dfdx()).to_var(), normalize(p.dfdy()).to_var());
+        let (r1, r2) = (cross(y, n).to_var(), cross(n, x));
+        let det = (dot(x, r1) * face_direction()).to_var();
+        normalize(det.abs() * n - det.sign() * (r1 * slope.x() + r2 * slope.y()))
+    })
+}
+
+/// `SpriteNodeMaterial`: a `view_position_node` that turns a plane to face the camera.
+pub fn face_camera() -> Node {
+    let world = model_world_matrix();
+    let size = vec2((world.element(0).xyz().length(), world.element(1).xyz().length()));
+    let center = (model_view_matrix() * vec4((0, 0, 0, 1))).xyz();
+    center + vec3((position_geometry().xy() * size, 0))
+}
+
 /// `transformNormal(normal, matrix)`: also right for matrices that stretch unevenly.
 pub fn transform_normal(normal: Node, matrix: Node) -> Node {
     let m = mat3(matrix);
@@ -164,6 +198,12 @@ pub fn aces_filmic_tone_mapping(color: Node, exposure: Node) -> Node {
 /// How far linear fog hides the fragment.
 pub fn range_fog_factor(near: Node, far: Node) -> Node {
     crate::smoothstep(near, far, -position_view().z())
+}
+
+/// How far fog that thickens exponentially hides the fragment.
+pub fn density_fog_factor(density: Node) -> Node {
+    let depth = position_view().z();
+    1 - (-(density * density * depth * depth)).exp()
 }
 
 /// Triangle-strip corners of a screen-filling quad, by vertex index, in clip space.

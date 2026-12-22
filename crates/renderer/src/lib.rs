@@ -8,11 +8,15 @@ mod dfg;
 mod lighting;
 mod material;
 mod pipelines;
+mod prefilter;
 mod renderer;
+mod room;
 mod surface;
 mod textures;
 
 pub use lighting::MAX_LIGHTS;
 pub use material::{Blending, Material, Shading, Side};
-pub use renderer::{Camera, Environment, Fog, FrameStats, Renderer, RendererOptions, Target};
+pub use prefilter::EnvironmentMap;
+pub use renderer::{Camera, Environment, Fog, FrameStats, Mirror, Renderer, RendererOptions, Target};
+pub use room::room_environment;
 pub use textures::{Texture, TextureOptions, Wrap};
