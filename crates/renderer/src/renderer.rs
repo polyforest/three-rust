@@ -288,6 +288,10 @@ impl Renderer {
     pub fn device(&self) -> &GpuDevice {
         &self.device
     }
+    /// What it draws to, unless a target is linear.
+    pub fn format(&self) -> GpuTextureFormat {
+        self.options.format
+    }
 
     /// Gives `name` the texture that shaders reading it see, now or in place of another.
     pub fn bind_texture(&mut self, name: TextureRef, texture: Texture) {

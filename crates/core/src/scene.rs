@@ -236,6 +236,10 @@ impl<M> Scene<M> {
         Some(matrix)
     }
 
+    /// Those directly under an object.
+    pub fn children(&self, id: ObjectId) -> &[ObjectId] {
+        self.entry(id).map_or(&[], |own| &own.children)
+    }
     /// Everything under an object, parents before children.
     pub fn descendants(&self, id: ObjectId) -> Vec<ObjectId> {
         let mut all: Vec<_> = self.entry(id).map_or(Vec::new(), |e| e.children.clone());
