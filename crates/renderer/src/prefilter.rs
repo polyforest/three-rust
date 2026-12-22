@@ -26,6 +26,11 @@ impl EnvironmentMap {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self { id: NEXT.fetch_add(1, Ordering::Relaxed), texture }
     }
+
+    /// Darkness, to stand in for one that is still being made: materials then compile once.
+    pub fn dark(device: &GpuDevice) -> Self {
+        Self::new(Texture::target(device, "dark environment", [336, 64], FORMAT))
+    }
 }
 
 const PLACE: &str = "fn cube_uv(direction: vec3f, level: f32, size: vec2f) -> vec2f {
