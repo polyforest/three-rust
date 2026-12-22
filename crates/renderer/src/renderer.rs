@@ -147,6 +147,9 @@ pub struct Veil(pub fn(Node, bool) -> Node);
 pub struct Environment {
     /// Shown where nothing is drawn, as it is (not tone mapped).
     pub background: Color,
+    /// How opaque that is, for a picture that is laid over something else. It isn't kept if the picture is
+    /// finished as a [`whole`](Self::whole).
+    pub background_opacity: f32,
     pub fog: Option<Fog>,
     pub exposure: f32,
     /// What standard materials reflect, from [`Renderer::prefilter`].
@@ -162,6 +165,7 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             background: Color::BLACK,
+            background_opacity: 1.0,
             fog: None,
             exposure: 1.0,
             map: None,
@@ -525,6 +529,8 @@ impl Renderer {
         let attachments = &self.attachments[own];
         let encode = |c: f32| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(0.41666) - 0.055 } as f64;
         let [r, g, b] = environment.background.to_array().map(|c| if linear { c as f64 } else { encode(c) });
+        let a = f64::from(environment.background_opacity);
+        let [r, g, b] = [r, g, b].map(|c| c * a);
         let picture = attachments.light.as_ref().unwrap_or(target.view);
         let (view, resolve_target, store) = match &attachments.color {
             Some(many) => (many, Some(picture), GpuStoreOp::Discard),
@@ -536,7 +542,7 @@ impl Renderer {
                 view,
                 depth_slice: None,
                 resolve_target,
-                ops: GpuOperations { load: GpuLoadOp::Clear(GpuColor { r, g, b, a: 1.0 }), store },
+                ops: GpuOperations { load: GpuLoadOp::Clear(GpuColor { r, g, b, a }), store },
             })],
             depth_stencil_attachment: Some(GpuRenderPassDepthStencilAttachment {
                 view: &attachments.depth,

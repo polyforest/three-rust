@@ -108,11 +108,15 @@ fn a_flat_colour_comes_out_as_given() {
     let material = Material::basic(Color::hex(0x5d8fc4)).with(|m| m.tone_mapped = false);
     scene.add(Object::mesh(Arc::new(Geometry::plane(Vec2::splat(1.0), [1, 1])), Arc::new(material)));
     let around = Environment { background: Color::hex(0x204060), ..Default::default() };
-    let (image, stats) = stage.draw(&mut scene, &camera(Vec3::Z * 3.0, Vec3::ZERO), &around);
+    let eye = camera(Vec3::Z * 3.0, Vec3::ZERO);
+    let (image, stats) = stage.draw(&mut scene, &eye, &around);
     let near = |a: [i32; 3], b: [i32; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1);
     assert!(near(image.at(0.0, 0.0), [0x5d, 0x8f, 0xc4]), "{:?}", image.at(0.0, 0.0));
     assert!(near(image.at(0.9, 0.9), [0x20, 0x40, 0x60]), "{:?}", image.at(0.9, 0.9));
     assert_eq!((stats.draws, stats.triangles), (1, 2));
+    let (image, _) = stage.draw(&mut scene, &eye, &Environment { background_opacity: 0.0, ..around });
+    let corners = [image.0[..4].to_vec(), image.0[image.0.len() / 2 + SIZE as usize * 2..][..4].to_vec()];
+    assert_eq!(corners, [vec![0; 4], vec![0x5d, 0x8f, 0xc4, 255]], "only what is drawn covers");
 }
 
 #[test]
