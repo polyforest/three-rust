@@ -180,6 +180,10 @@ impl Bounds {
         let radius = points().map(|p| p.distance_squared(center)).fold(0.0, f32::max).sqrt();
         Some(Self { min, max, center, radius })
     }
+    /// Nothing, if there are no points.
+    pub fn of_points(points: &[Vec3]) -> Option<Self> {
+        Self::of(|| points.iter().copied())
+    }
     /// Round all copies of what these are the bounds of.
     pub fn of_copies(&self, copies: &[Mat4]) -> Option<Self> {
         let spheres = || {
