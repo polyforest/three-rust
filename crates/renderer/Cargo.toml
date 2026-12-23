@@ -11,9 +11,9 @@ publish.workspace = true
 [dependencies]
 bytemuck = "1.25.2"
 log = "0.4"
-three-core = { path = "../core" }
-three-tsl = { path = "../tsl" }
-webgpu = { path = "../../../webgpu-rust" }
+three-core.workspace = true
+three-tsl.workspace = true
+webgpu.workspace = true
 
 [dev-dependencies]
 pollster = "1"

@@ -987,6 +987,8 @@ dependencies = [
 [[package]]
 name = "webgpu"
 version = "0.1.0"
+source = "sparse+https://polyforest.github.io/webgpu-rust/"
+checksum = "3af35b4e9a0d0171fba7a0e5a72fe155ef623eca93ce3c0173fda3459a2a0bf6"
 dependencies = [
  "js-sys",
  "log",

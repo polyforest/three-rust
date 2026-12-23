@@ -10,8 +10,8 @@ publish.workspace = true
 
 [dependencies]
 basisu = "0.1.1"
-three-renderer = { path = "../renderer" }
-webgpu = { path = "../../../webgpu-rust" }
+three-renderer.workspace = true
+webgpu.workspace = true
 
 [dev-dependencies]
-three-gltf = { path = "../gltf" }
+three-gltf.workspace = true

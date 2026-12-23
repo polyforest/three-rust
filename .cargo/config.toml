@@ -1,0 +1,5 @@
+# Where the released crates are.
+[registries.three-rust]
+index = "sparse+https://polyforest.github.io/three-rust/"
+[registries.webgpu-rust]
+index = "sparse+https://polyforest.github.io/webgpu-rust/"
