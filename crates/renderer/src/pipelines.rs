@@ -140,6 +140,12 @@ impl Pipeline {
                 entries: if size > 0 { &entries } else { &[] },
             })
         };
+        // Browsers hold that depth isn't filtered.
+        let is_depth = |id| {
+            program.bindings.iter().any(|own| {
+                matches!(own.kind, BindingKind::Texture(own) if own.id == id && own.kind == three_tsl::TextureKind::Depth)
+            })
+        };
         let resources: Vec<_> = program
             .bindings
             .iter()
@@ -151,6 +157,9 @@ impl Pipeline {
                     BindingKind::Texture(texture) => layout_of(texture.kind),
                     BindingKind::Sampler { compares: true, .. } => {
                         GpuBindingType::Sampler(GpuSamplerBindingType::Comparison)
+                    }
+                    BindingKind::Sampler { texture, .. } if is_depth(texture) => {
+                        GpuBindingType::Sampler(GpuSamplerBindingType::NonFiltering)
                     }
                     BindingKind::Sampler { .. } => GpuBindingType::Sampler(GpuSamplerBindingType::Filtering),
                     BindingKind::Storage { .. } => GpuBindingType::Buffer {

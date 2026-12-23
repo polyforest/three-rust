@@ -724,7 +724,8 @@ impl<'a> Builder<'a> {
     }
 
     fn finish(self, entries: String, has_fragment: bool) -> Program {
-        let mut wgsl = String::new();
+        // As in three.js: a texture may be read in a branch that only some of the pixels take. Browsers would refuse that.
+        let mut wgsl = String::from("diagnostic(off, derivative_uniformity);\n");
         let mut blocks = [UniformBlock::default(), UniformBlock::default()];
         for (group, name) in ["render", "object"].into_iter().enumerate() {
             let uniforms = &self.uniforms[group];
