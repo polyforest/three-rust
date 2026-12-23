@@ -1,0 +1,30 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+# webgpu-rust has to lie beside it.
+defaults:
+  run:
+    working-directory: three-rust
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: three-rust
+      - uses: actions/checkout@v4
+        with:
+          repository: polyforest/webgpu-rust
+          path: webgpu-rust
+          # Reads the private repository, which the job's own token can't.
+          token: ${{ secrets.LIBRARIES_TOKEN }}
+          persist-credentials: false
+      # Runners have no GPU: Linux draws with Mesa's software Vulkan, Windows with WARP.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: cargo test --workspace --locked
