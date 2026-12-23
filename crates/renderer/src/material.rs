@@ -51,6 +51,11 @@ pub struct Material {
     pub depth_test: bool,
     pub depth_write: bool,
     pub fog: bool,
+    /// Drawn at half the size each way, which takes a quarter of the time, and then laid over the picture along the
+    /// edges of what stands in it. For what is soft and takes long. All of these are laid over together, where the last
+    /// of them would be drawn. Nothing hides them, so they have to find how deep the picture is by themselves, and they
+    /// need [`Blending::Premultiplied`].
+    pub half_size: bool,
     /// Drawn through the tone curve. Off for colours meant for the display.
     pub tone_mapped: bool,
     /// Its colour is what the display shows, already encoded: added glows, for example.
@@ -128,6 +133,7 @@ impl Default for Material {
             depth_test: true,
             depth_write: true,
             fog: true,
+            half_size: false,
             tone_mapped: true,
             encoded: false,
             alpha_test: false,
@@ -193,6 +199,7 @@ impl Material {
                 self.vertex_colors,
                 self.flat_shading,
                 self.whole_shadow,
+                self.half_size,
             ]
             .hash(&mut hasher);
             [

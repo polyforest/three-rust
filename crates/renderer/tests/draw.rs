@@ -452,6 +452,64 @@ fn a_surface_shows_what_is_behind_it() {
     }
 }
 
+/// What is drawn at half the size looks as it would at the whole: up to the very edge of a post that stands before it,
+/// and between what is drawn before and after it.
+#[test]
+fn half_the_size_looks_like_the_whole() {
+    let plane = Arc::new(Geometry::plane(Vec2::splat(1.0), [1, 1]));
+    for (whole, samples) in [(true, 4), (false, 1), (false, 4)] {
+        let pictures = [false, true].map(|half_size| {
+            let mut stage = Stage::new();
+            let format = GpuTextureFormat::Rgba8Unorm;
+            stage.renderer = Renderer::new(&stage.device, RendererOptions { format, samples });
+            let mut scene = Scene::new();
+            let post = Material::basic(Color::linear(0.0, 0.0, 0.3)).with(|m| m.tone_mapped = false);
+            // Its edges are between the pixels of half the size.
+            let scale = Vec3::new(0.31, 3.0, 1.0);
+            scene.add(Object { scale, ..Object::mesh(plane.clone(), Arc::new(post)).at(Vec3::new(0.013, 0.0, 1.0)) });
+            let mut add = |order, color: [f32; 4], x: f32, half_size| {
+                let pane = Material::basic(Color::WHITE).with(|m| {
+                    (m.transparent, m.depth_test, m.depth_write) = (true, false, false);
+                    (m.tone_mapped, m.half_size, m.blending) = (false, half_size, Blending::Premultiplied);
+                    let deep = tsl::texture(viewport_depth_texture(), tsl::screen_uv()).level(0);
+                    let (near, far) = (tsl::camera_near(), tsl::camera_far());
+                    let away = near * far / (far - (far - near) * deep);
+                    m.color_node = Some(tsl::vec4(color) * tsl::select(away.greater_than(2.5), 1.0, 0.0));
+                });
+                let pane = Object::mesh(plane.clone(), Arc::new(pane)).at(Vec3::X * x);
+                scene.add(Object { render_order: order, scale: Vec3::splat(1.2), ..pane });
+            };
+            add(1, [0.0, 0.3, 0.0, 0.5], -0.4, false);
+            add(2, [0.4, 0.0, 0.0, 0.5], 0.0, half_size);
+            add(3, [0.0, 0.0, 0.2, 0.7], 0.4, false);
+            let around = Environment { whole, background: Color::linear(0.2, 0.2, 0.2), ..Default::default() };
+            let (image, stats) = stage.draw(&mut scene, &camera(Vec3::Z * 3.0, Vec3::ZERO), &around);
+            assert_eq!(stats.draws, 4);
+            image
+        });
+        // Along a line through all of them, but for the last pixels of the pane itself.
+        let mut colors = Vec::new();
+        for i in 0..SIZE {
+            let x = (i as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let [own, half] = pictures.each_ref().map(|own| own.at(x, 0.1));
+            let off = own.iter().zip(half).map(|(a, b)| (a - b).abs()).max().unwrap();
+            let edges = (1..3).any(|by| {
+                [i.wrapping_sub(by), i + by].iter().any(|near| {
+                    let near = (*near as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+                    near.abs() < 1.0 && pictures[0].at(near, 0.1) != own
+                })
+            });
+            if !edges {
+                assert!(off <= 2, "whole {whole}, {samples} samples, at {x}: {own:?} and {half:?}");
+                colors.push(own);
+            }
+        }
+        colors.dedup();
+        println!("whole {whole}, {samples} samples: {colors:?}");
+        assert!(colors.len() >= 6, "{colors:?}");
+    }
+}
+
 #[test]
 fn a_mirror_blurs() {
     let mut stage = Stage::new();

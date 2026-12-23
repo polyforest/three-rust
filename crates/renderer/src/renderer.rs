@@ -3,6 +3,7 @@ use crate::{
     behind::{Behind, Copier, viewport_depth_texture, viewport_shared_texture},
     buffers::{Buffers, UniformArena},
     dfg::DFG,
+    half::{Half, Overlay, half_depth},
     lighting::LightUniforms,
     material::Shading,
     occlusion::{Counts, MOST},
@@ -15,6 +16,7 @@ use crate::{
 };
 use std::{
     collections::HashSet,
+    ops::Range,
     sync::{Arc, Weak},
 };
 use three_core::{Color, Frustum, Geometry, Instances, Mat3, Mat4, Projection, Ray, Scene, Shown, Vec3, Vec4};
@@ -268,6 +270,7 @@ struct Draw {
     count: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
 struct View {
     view: Mat4,
     world: Mat4,
@@ -298,6 +301,7 @@ struct Attachments {
     /// The same, to be read.
     deep: GpuTextureView,
     behind: Option<Behind>,
+    half: Option<Half>,
     /// The picture before it is tone mapped.
     light: Option<GpuTextureView>,
 }
@@ -321,6 +325,11 @@ pub struct Renderer {
     depths: Map<u32, Copier>,
     counts: Counts,
     half: Option<Copier>,
+    half_depth: Option<Copier>,
+    /// What lays over a picture what is half its size, by the format and the samples of the picture.
+    overlays: Map<(GpuTextureFormat, u32), Overlay>,
+    /// Whose depth the materials of half the size read.
+    half_behind: Option<([u32; 2], Surface)>,
     /// Whose copies the materials read: their size, and what they are of.
     behind: Option<([u32; 2], Surface)>,
     environment: u64,
@@ -367,6 +376,9 @@ impl Renderer {
             depths: Map::default(),
             counts: Counts::default(),
             half: None,
+            half_depth: None,
+            overlays: Map::default(),
+            half_behind: None,
             behind: None,
             environment: 0,
             shadow_size: [1, 1],
@@ -490,13 +502,15 @@ impl Renderer {
                 stats.compiling += 1;
             }
         }
-        let color_pass = |flipped| PassKind {
-            color: Some(if linear { LINEAR } else { self.options.format }),
-            depth: DEPTH,
-            samples: if target.linear { 1 } else { self.options.samples },
+        let format = if linear { LINEAR } else { self.options.format };
+        let samples = if target.linear { 1 } else { self.options.samples };
+        let color_pass = |flipped, half: bool| PassKind {
+            color: Some(format),
+            depth: (!half).then_some(DEPTH),
+            samples: if half { 1 } else { samples },
             flipped,
         };
-        let shadow_pass = |flipped| PassKind { color: None, depth: SHADOW_DEPTH, samples: 1, flipped };
+        let shadow_pass = |flipped| PassKind { color: None, depth: Some(SHADOW_DEPTH), samples: 1, flipped };
         let frustum = Frustum::new(main.projection * main.view);
         let sun_frustum = sun.as_ref().map(|sun| Frustum::new(sun.projection * sun.view));
         let mut wanted = Vec::new();
@@ -528,7 +542,7 @@ impl Renderer {
                 let lit = material.shading != Shading::Basic;
                 let shadows = lit && object.receive_shadow && sun.is_some();
                 want(
-                    color_pass(flipped),
+                    color_pass(flipped, material.half_size),
                     Around { shadows, environment: lit && lit_around, veil: veil.map(|own| own.0 as usize) },
                     [clip.z / clip.w, clip.w],
                 );
@@ -568,6 +582,12 @@ impl Renderer {
         self.uniforms.begin();
         let cast = sun.as_ref().filter(|_| !environment.hold_shadows).map(|sun| self.prepare(&casters, sun));
         opaque.append(&mut transparent);
+        // What is half the size is laid over all else that comes before the last of it.
+        let laid = opaque.iter().rposition(|own| own.material.half_size);
+        let laid = laid.map(|last| opaque[..last].iter().filter(|own| !own.material.half_size).count());
+        let (small, opaque): (Vec<_>, Vec<_>) = opaque.into_iter().partition(|own| own.material.half_size);
+        let half_size = size.map(|v| v as f32 / 2.0);
+        let small = self.prepare(&small, &View { screen: half_size, ..main });
         let mut seen = self.prepare(&opaque, &main);
         let mut counted = Vec::new();
         // What a mirror shows, or anything else that shaders read, is no picture.
@@ -577,19 +597,17 @@ impl Renderer {
                 counted.push(own.clone());
             }
         }
-        let samples = size[0] as f32 * size[1] as f32 * self.options.samples as f32;
-        let count = self.counts.start(&self.device, counted, samples);
+        let count = self.counts.start(&self.device, counted, size[0] as f32 * size[1] as f32 * samples as f32);
         self.uniforms.upload(&self.device);
         let own = self.attach(size, surface);
         // Everything before the first that shows what is behind it is drawn, and copied, on its own.
         let split = seen.iter().position(|draw| self.pipelines[draw.pipeline].shows_behind);
-        let samples = if surface == Surface::Linear { 1 } else { self.options.samples };
+        let split = split.into_iter().chain(laid).min();
         if split.is_some() {
             let device = &self.device;
             if !self.depths.entry(samples).or_insert_with(|| Copier::depth(device, samples)).poll() {
                 stats.compiling += 1;
             }
-            let format = if linear { LINEAR } else { self.options.format };
             let attachments = &mut self.attachments[own];
             let made = attachments.behind.is_none();
             let behind = attachments.behind.get_or_insert_with(|| Behind::new(device, size, format));
@@ -599,8 +617,22 @@ impl Renderer {
                 self.textures.bind(viewport_depth_texture(), behind.depth.clone());
             }
         }
+        if laid.is_some() {
+            let device = &self.device;
+            let copier = self.half_depth.get_or_insert_with(|| Copier::half_depth(device));
+            let overlay = self.overlays.entry((format, samples));
+            let overlay = overlay.or_insert_with(|| Overlay::new(device, format, DEPTH, samples));
+            stats.compiling += u32::from(!copier.poll()) + u32::from(!overlay.poll());
+            let attachments = &mut self.attachments[own];
+            let made = attachments.half.is_none();
+            let half = attachments.half.get_or_insert_with(|| Half::new(device, size, format));
+            if made || self.half_behind != Some((size, surface)) {
+                self.half_behind = Some((size, surface));
+                self.textures.bind(half_depth(), half.depth.clone());
+            }
+        }
         let mut bindable = vec![None; self.pipelines.len()];
-        for draw in cast.iter().flatten().chain(&seen) {
+        for draw in cast.iter().flatten().chain(&seen).chain(&small) {
             let own = &mut self.pipelines[draw.pipeline];
             bindable[draw.pipeline].get_or_insert_with(|| own.bind(&self.device, &self.uniforms, &self.textures));
         }
@@ -628,7 +660,9 @@ impl Renderer {
         let [r, g, b] = [r, g, b].map(|c| c * a);
         let picture = attachments.light.as_ref().unwrap_or(target.view);
         let cleared = GpuLoadOp::Clear(GpuColor { r, g, b, a });
-        let mut draw = |encoder: &mut GpuCommandEncoder, draws: &[Draw], picture, first: bool, last: bool| {
+        let over = laid.zip(self.overlays.get(&(format, samples)));
+        let over = over.zip(attachments.half.as_ref().zip(attachments.behind.as_ref()));
+        let mut draw = |encoder: &mut GpuCommandEncoder, range: Range<usize>, picture, first: bool, last: bool| {
             let (view, resolve_target) = match &attachments.color {
                 Some(many) => (many, Some(picture)),
                 None => (picture, None),
@@ -659,24 +693,55 @@ impl Renderer {
                 occlusion_query_set: count.map(|own| self.counts.set(own)),
                 ..Default::default()
             });
-            let (draws, triangles) = self.draw(&mut pass, draws, &bindable, count.is_some());
-            stats.draws += draws;
-            stats.triangles += triangles;
+            // Those before what is laid over the picture, and those after it.
+            let laid = laid.filter(|_| last).unwrap_or(range.end);
+            for (after, part) in [(false, range.start..laid), (true, laid..range.end)] {
+                if let Some(((_, overlay), (half, behind))) = over.filter(|_| after && last) {
+                    overlay.draw(&self.device, &mut pass, half, &behind.depth);
+                }
+                let (draws, triangles) = self.draw(&mut pass, &seen[part], &bindable, count.is_some());
+                stats.draws += draws;
+                stats.triangles += triangles;
+            }
             pass.end();
         };
+        let mut small_draws = (0, 0);
         match split.zip(attachments.behind.as_ref()) {
             Some((at, behind)) => {
                 let before = if attachments.color.is_some() { &behind.color.view } else { picture };
-                draw(&mut encoder, &seen[..at], before, true, false);
+                draw(&mut encoder, 0..at, before, true, false);
                 if attachments.color.is_none() {
                     let (from, to) = (picture.texture(), &behind.color.texture);
                     encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), to.size());
                 }
                 self.depths[&samples].draw(&self.device, &mut encoder, &attachments.deep, &behind.depth.view);
-                draw(&mut encoder, &seen[at..], picture, false, true);
+                if let (Some(half), Some(copier)) =
+                    (&attachments.half, self.half_depth.as_ref().filter(|_| laid.is_some()))
+                {
+                    copier.draw(&self.device, &mut encoder, &behind.depth.view, &half.depth.view);
+                    let mut pass = encoder.begin_render_pass(&GpuRenderPassDescriptor {
+                        label: Some("half the size"),
+                        color_attachments: &[Some(GpuRenderPassColorAttachment {
+                            view: &half.color.view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: GpuOperations {
+                                load: GpuLoadOp::Clear(GpuColor::TRANSPARENT),
+                                store: GpuStoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    pass.set_viewport(0.0, 0.0, half_size[0], half_size[1], 0.0, 1.0);
+                    small_draws = self.draw(&mut pass, &small, &bindable, false);
+                    pass.end();
+                }
+                draw(&mut encoder, at..seen.len(), picture, false, true);
             }
-            None => draw(&mut encoder, &seen, picture, true, true),
+            None => draw(&mut encoder, 0..seen.len(), picture, true, true),
         }
+        stats.draws += small_draws.0;
+        stats.triangles += small_draws.1;
         if let (Some(light), Some(tone)) = (&attachments.light, &self.tone) {
             tone.draw(&self.device, &mut encoder, light, environment.exposure, target.view);
         }
@@ -846,7 +911,17 @@ impl Renderer {
         let deep =
             depth.create_view(&GpuTextureViewDescriptor { aspect: GpuTextureAspect::DepthOnly, ..Default::default() });
         let depth = whole(depth);
-        self.attachments.push(Attachments { size, surface, used: frame, color, depth, deep, behind: None, light });
+        self.attachments.push(Attachments {
+            size,
+            surface,
+            used: frame,
+            color,
+            depth,
+            deep,
+            behind: None,
+            half: None,
+            light,
+        });
         self.attachments.len() - 1
     }
 

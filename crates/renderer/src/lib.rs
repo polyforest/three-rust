@@ -6,6 +6,7 @@
 mod behind;
 mod buffers;
 mod dfg;
+mod half;
 mod lighting;
 mod material;
 mod occlusion;

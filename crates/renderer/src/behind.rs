@@ -16,7 +16,8 @@ static DEPTH: LazyLock<TextureRef> = LazyLock::new(|| TextureRef::new(TextureKin
 pub fn viewport_shared_texture() -> TextureRef {
     *COLOR
 }
-/// `viewportDepthTexture`: the depth of that, from 0 near the camera to 1, one sample a pixel.
+/// `viewportDepthTexture`: the depth of that, from 0 near the camera to 1, one sample a pixel. A material of
+/// [half the size](crate::Material::half_size) finds one of its own size.
 pub fn viewport_depth_texture() -> TextureRef {
     *DEPTH
 }
@@ -36,7 +37,7 @@ impl Behind {
     }
 }
 
-const FULL_VIEW: &str = "
+pub(crate) const FULL_VIEW: &str = "
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0);
 }";
@@ -113,6 +114,24 @@ impl Copier {
             multisampled: samples > 1,
         };
         Self::new(device, code, from, None)
+    }
+
+    /// Depth at half its size: by turns the nearest and the furthest of four, so that thin things are found as well as
+    /// the gaps between them.
+    pub fn half_depth(device: &GpuDevice) -> Self {
+        let code = format!(
+            "@group(0) @binding(0) var picture: texture_depth_2d;{FULL_VIEW}
+@fragment fn fs(@builtin(position) at: vec4f) -> @builtin(frag_depth) f32 {{
+  let last = vec2i(textureDimensions(picture)) - 1;
+  let own = vec2i(at.xy);
+  let a = textureLoad(picture, min(own * 2, last), 0);
+  let b = textureLoad(picture, min(own * 2 + vec2i(1, 0), last), 0);
+  let c = textureLoad(picture, min(own * 2 + vec2i(0, 1), last), 0);
+  let d = textureLoad(picture, min(own * 2 + 1, last), 0);
+  return select(max(max(a, b), max(c, d)), min(min(a, b), min(c, d)), ((own.x + own.y) & 1) == 0);
+}}"
+        );
+        Self::new(device, code, crate::textures::layout_of(TextureKind::Depth), None)
     }
 
     /// A picture at half its size.

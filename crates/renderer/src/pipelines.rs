@@ -2,6 +2,7 @@ use crate::{
     Blending, Material, Side,
     behind::{viewport_depth_texture, viewport_shared_texture},
     buffers::{UniformArena, format},
+    half::half_depth,
     textures::{Textures, layout_of},
 };
 use std::{
@@ -90,6 +91,7 @@ pub(crate) struct Pipeline {
     pub streams: Vec<Stream>,
     /// It reads what was drawn before it.
     pub shows_behind: bool,
+    half: bool,
     program: Program,
     layouts: [GpuBindGroupLayout; 3],
     groups: Option<([GpuBindGroup; 3], (u64, u64))>,
@@ -98,7 +100,8 @@ pub(crate) struct Pipeline {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct PassKind {
     pub color: Option<GpuTextureFormat>,
-    pub depth: GpuTextureFormat,
+    /// None at half the size, where nothing is hidden.
+    pub depth: Option<GpuTextureFormat>,
     pub samples: u32,
     /// Mirrored objects show their other side.
     pub flipped: bool,
@@ -249,8 +252,8 @@ impl Pipeline {
                     buffers: &vertex,
                 },
                 primitive: GpuPrimitiveState { front_face, cull_mode, ..Default::default() },
-                depth_stencil: Some(GpuDepthStencilState {
-                    format: pass.depth,
+                depth_stencil: pass.depth.map(|format| GpuDepthStencilState {
+                    format,
                     depth_write_enabled: Some(depth_write),
                     depth_compare: Some(depth_compare),
                     stencil: Default::default(),
@@ -278,6 +281,7 @@ impl Pipeline {
             object: Block::new(&program.object),
             streams,
             shows_behind,
+            half: pass.depth.is_none(),
             program,
             layouts,
             groups: None,
@@ -305,15 +309,17 @@ impl Pipeline {
         if self.groups.as_ref().is_some_and(|(_, then)| *then == now) {
             return true;
         }
+        let deep = viewport_depth_texture().id;
+        let named = |id| if self.half && id == deep { half_depth().id } else { id };
         let mut entries = Vec::new();
         for b in &self.program.bindings {
             let resource = match b.kind {
                 BindingKind::Texture(texture) => {
-                    let Some(own) = textures.get(texture.id) else { return false };
+                    let Some(own) = textures.get(named(texture.id)) else { return false };
                     GpuBindingResource::TextureView(&own.view)
                 }
                 BindingKind::Sampler { texture, .. } => {
-                    let Some(own) = textures.get(texture) else { return false };
+                    let Some(own) = textures.get(named(texture)) else { return false };
                     GpuBindingResource::Sampler(&own.sampler)
                 }
                 BindingKind::Storage { buffer, .. } => {
@@ -354,7 +360,7 @@ impl Pipeline {
     }
 }
 
-fn blending(kind: Blending) -> GpuBlendState {
+pub(crate) fn blending(kind: Blending) -> GpuBlendState {
     use GpuBlendFactor::*;
     let add = |src_factor, dst_factor| GpuBlendComponent { src_factor, dst_factor, operation: GpuBlendOperation::Add };
     match kind {
